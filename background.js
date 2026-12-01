@@ -36,7 +36,7 @@
     "janitorai"
   ]);
   var UI_SCHEMES = Object.freeze(["auto", "light", "dark"]);
-  var UI_LOCALES = Object.freeze(["auto", "en", "ru"]);
+  var UI_LOCALES = Object.freeze(["auto", "en", "ru", "zh_CN", "es"]);
   var EXPORT_FORMAT_IDS = Object.freeze(["md", "yaml", "json", "html", "pdf"]);
   var EXPORT_SCHEMA_IDS = Object.freeze(["chat-export/1", "sharegpt/1"]);
   var DEFAULT_EXPORT_SCHEMA_ID = "chat-export/1";

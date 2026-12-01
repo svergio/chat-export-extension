@@ -31,6 +31,7 @@ import { gatewayFieldsDisabled, maskToken, pingOkDetail } from './gateway-ui.js'
 
 const ISSUES_URL = 'https://github.com/svergio/chat-export-extension/issues';
 const DONATE_URL = 'https://www.donationalerts.com/r/svwergio_mel';
+const LANG_PILL_SHORT = Object.freeze({ en: 'EN', ru: 'RU', zh_CN: '中文', es: 'ES' });
 
 function renderWithIssuesLink(text) {
   const s = String(text || '');
@@ -294,30 +295,20 @@ function PrimaryTosConsent({ onAccept, busy, t, localeSetting, onSetLocale }) {
         <header class="ce-head">
           <h1>{t('app.title')}</h1>
           <div class="ce-lang-pills" role="group" aria-label={t('label.language')}>
-            <button
-              type="button"
-              class={'ce-lang-pill' + (currentLoc === 'auto' ? ' is-active' : '')}
-              disabled={busy}
-              onClick={() => onSetLocale('auto')}
-            >
-              {t('lang.auto')}
-            </button>
-            <button
-              type="button"
-              class={'ce-lang-pill' + (currentLoc === 'en' ? ' is-active' : '')}
-              disabled={busy}
-              onClick={() => onSetLocale('en')}
-            >
-              EN
-            </button>
-            <button
-              type="button"
-              class={'ce-lang-pill' + (currentLoc === 'ru' ? ' is-active' : '')}
-              disabled={busy}
-              onClick={() => onSetLocale('ru')}
-            >
-              RU
-            </button>
+            {LOCALE_OPTIONS.map(function (opt) {
+              const label = opt.id === 'auto' ? t('lang.auto') : LANG_PILL_SHORT[opt.id] || opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  class={'ce-lang-pill' + (currentLoc === opt.id ? ' is-active' : '')}
+                  disabled={busy}
+                  onClick={() => onSetLocale(opt.id)}
+                >
+                  {label}
+                </button>
+              );
+            })}
           </div>
         </header>
         <h2>{t('tos.title')}</h2>

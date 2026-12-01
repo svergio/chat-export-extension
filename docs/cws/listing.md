@@ -34,7 +34,7 @@ Extension: https://github.com/svergio/chat-export-extension
 Local server (Advanced mode): https://github.com/svergio/chat-export-server
 Issues: https://github.com/svergio/chat-export-extension/issues
 
-Version 2.1.6 — Soft Free banners no longer look like hard rate limits; delete/export reliability improvements on several providers.
+Version 2.1.8 — Simplified Chinese and Spanish UI in the extension popup and on-page export bar (Auto detects browser language). Version 2.1.6 — Soft Free banners no longer look like hard rate limits; delete/export reliability improvements on several providers.
 
 **Category** [REQUIRED]
 Productivity
@@ -149,7 +149,7 @@ https://github.com/svergio/chat-export-extension
 
 | Item | Path |
 |------|------|
-| Upload ZIP | `dist-pack/chat-export-extension-2.1.7.zip` (~1.3MB) |
+| Upload ZIP | `dist-pack/chat-export-extension-2.1.8.zip` (~1.3MB) |
 | Build | `npm run build && npm run pack` |
 
 Do not upload `CHROMEWEBSTORE.md`, `docs/cws/assets/`, or `node_modules` inside the zip — `scripts/pack.mjs` already excludes them.
@@ -158,6 +158,7 @@ Do not upload `CHROMEWEBSTORE.md`, `docs/cws/assets/`, or `node_modules` inside 
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
+| 2.1.8 | 2026-12-01 | Simplified Chinese (zh_CN) and Spanish (es) UI; Auto locale for zh/es browser languages | Draft |
 | 2.1.7 | 2026-11-24 | Folder queue, welcome, 48MB folder save, provider export + Janitor metadata, bar/folder UI fixes | Draft |
 | 2.1.6 | 2026-11-16 | Keyword list removed; server GitHub link added; published | Published |
 

@@ -43,7 +43,7 @@ export const UI_SKINS = Object.freeze([
 
 export const UI_SCHEMES = Object.freeze(['auto', 'light', 'dark']);
 
-export const UI_LOCALES = Object.freeze(['auto', 'en', 'ru']);
+export const UI_LOCALES = Object.freeze(['auto', 'en', 'ru', 'zh_CN', 'es']);
 
 export const EXPORT_FORMAT_IDS = Object.freeze(['md', 'yaml', 'json', 'html', 'pdf']);
 

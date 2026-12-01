@@ -194,5 +194,7 @@ export const SCHEME_OPTIONS = [
 export const LOCALE_OPTIONS = [
   { id: 'auto' },
   { id: 'en' },
-  { id: 'ru' }
+  { id: 'ru' },
+  { id: 'zh_CN' },
+  { id: 'es' }
 ];
