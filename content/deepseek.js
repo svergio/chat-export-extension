@@ -743,15 +743,36 @@
     }
   }
 
-  async function updateSessionTitle(chatId, title) {
+  async function updateSessionTitle(chatId, title, opts) {
     var name = String(title || '').trim();
-    if (!name || !chatId) return;
-    var res = await apiFetch('/chat_session/update_title', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chat_session_id: chatId, title: name })
-    });
-    await readBiz(res, 'rename');
+    if (!name || !chatId) return false;
+    opts = opts || {};
+    var softEmpty = opts.softEmpty !== false;
+    var attempts = Math.max(1, opts.attempts || 1);
+    var i;
+    for (i = 0; i < attempts; i++) {
+      var res = await apiFetch('/chat_session/update_title', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chat_session_id: chatId, title: name })
+      });
+      try {
+        await readBiz(res, 'rename');
+        return true;
+      } catch (err) {
+        var msg = String((err && err.message) || err || '');
+        var empty = /empty chat session|rename empty/i.test(msg);
+        if (empty && softEmpty) {
+          if (i + 1 < attempts) {
+            await Ops.sleep(900 + i * 400);
+            continue;
+          }
+          return false;
+        }
+        throw err;
+      }
+    }
+    return false;
   }
 
   function findNewChatControl() {
@@ -995,24 +1016,42 @@
         try {
           var text = String((args && args.text) || '').trim();
           if (!text) rpcErr('BAD_REQUEST', 'text is required');
-          // Home composer owns session creation; soft-nav to /a/chat/s/:id often bounces back to /
-          await ensureHomeComposer();
+          var title = '';
+          if (args && args.title != null && String(args.title).trim()) {
+            title = Ops.testTitle ? Ops.testTitle(args.title) : String(args.title).trim();
+          }
+          // Prefer API session id first — home-composer create often races rename on empty WIP.
+          var chatId = '';
+          try {
+            chatId = await createSession();
+            if (Ops.softNavigate) Ops.softNavigate(chatUrl(chatId));
+            else {
+              history.pushState({}, '', chatUrl(chatId));
+              window.dispatchEvent(new PopStateEvent('popstate'));
+            }
+            await Ops.waitFor(
+              function () {
+                return currentChatId() === chatId && visible(findComposerInput()) ? true : null;
+              },
+              { timeoutMs: 20000, message: 'DeepSeek navigate after create timeout' }
+            );
+          } catch (createApiErr) {
+            await ensureHomeComposer();
+          }
           await waitForIdle();
           var before = turnCount();
           await submitComposer(text);
           await waitForReply(before);
           await Ops.waitFor(
             function () {
-              return currentChatId() || null;
+              return currentChatId() || chatId || null;
             },
             { timeoutMs: 30000, message: 'DeepSeek chat id timeout' }
           );
-          var chatId = currentChatId();
-          var title = '';
-          if (args && args.title != null && String(args.title).trim()) {
-            title = Ops.testTitle ? Ops.testTitle(args.title) : String(args.title).trim();
-            if (title) await updateSessionTitle(chatId, title);
-          }
+          chatId = currentChatId() || chatId;
+          if (!chatId) rpcErr('HOST_ERROR', 'DeepSeek chat id missing after create');
+          // Host rejects rename on empty/WIP sessions — retry after first reply, never fail create.
+          if (title) await updateSessionTitle(chatId, title, { softEmpty: true, attempts: 5 });
           return {
             platform: 'deepseek',
             chatId: chatId,
@@ -1030,7 +1069,8 @@
           var title = String((args && args.title) || '').trim();
           if (!chatId) rpcErr('BAD_REQUEST', 'chatId required');
           if (!title) rpcErr('BAD_REQUEST', 'title is required');
-          await updateSessionTitle(chatId, title);
+          var ok = await updateSessionTitle(chatId, title, { softEmpty: true, attempts: 4 });
+          if (!ok) rpcErr('HOST_ERROR', 'rename empty chat session');
           return {
             platform: 'deepseek',
             chatId: chatId,

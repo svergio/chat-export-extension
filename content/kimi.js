@@ -822,12 +822,98 @@
     return exportPayload(id, messages);
   }
 
-  async function deleteViaApi(chatId) {
-    var res = await apiFetch(CHAT_SVC + '/DeleteChat', {
-      body: JSON.stringify({ chat_id: chatId })
+  async function renameViaApi(chatId, title) {
+    var name = String(title || '').trim();
+    if (!name) return false;
+    var bodies = [
+      { chat_id: chatId, name: name },
+      { chat_id: chatId, title: name },
+      { chatId: chatId, name: name },
+      { chat: { id: chatId, name: name } }
+    ];
+    var paths = [CHAT_SVC + '/UpdateChat', CHAT_SVC + '/RenameChat', CHAT_SVC + '/UpdateChatName'];
+    var p;
+    var b;
+    for (p = 0; p < paths.length; p++) {
+      for (b = 0; b < bodies.length; b++) {
+        var res = await apiFetch(paths[p], { body: JSON.stringify(bodies[b]) });
+        if (res.status === 401 || res.status === 403) rpcErr('UNAUTHORIZED', 'rename ' + res.status);
+        if (res.status === 404) continue;
+        if (res.ok) return true;
+      }
+    }
+    return false;
+  }
+
+  async function renameViaUi(chatId, title) {
+    var name = String(title || '').trim();
+    if (!name) return false;
+    var row = sidebarRowFor(chatId);
+    if (!row) {
+      await navigateToChat(chatId).catch(function () {});
+      row = sidebarRowFor(chatId);
+    }
+    if (!row) return false;
+    var trigger = null;
+    var depth = 0;
+    var node = row;
+    for (depth = 0; node && depth < 5 && !trigger; depth++) {
+      trigger =
+        node.querySelector(
+          'button[aria-label*="more" i], button[aria-label*="menu" i], button[aria-haspopup], [class*="more"] button'
+        ) || null;
+      node = node.parentElement;
+    }
+    if (!trigger || !Ops.openMenu) return false;
+    var menu = await Ops.openMenu(trigger, { message: 'kimi rename menu' }).catch(function () {
+      return null;
     });
-    if (res.status === 401 || res.status === 403) rpcErr('UNAUTHORIZED', 'delete ' + res.status);
-    if (res.ok) return true;
+    if (!menu) return false;
+    var picked = Ops.pickMenuItem
+      ? Ops.pickMenuItem(menu, /переимен|rename|edit title|изменить назван/i)
+      : null;
+    if (!picked) {
+      if (Ops.closeMenu) Ops.closeMenu(document);
+      return false;
+    }
+    try {
+      var input = await Ops.waitFor(
+        function () {
+          return (
+            document.querySelector(
+              '[role="dialog"] input, [role="dialog"] textarea, input[type="text"]:focus, textarea:focus'
+            ) || null
+          );
+        },
+        { timeoutMs: 4000, message: 'kimi rename input' }
+      );
+      if (Ops.setNativeValue) Ops.setNativeValue(input, name);
+      else {
+        input.focus();
+        input.value = name;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true })
+      );
+      await Ops.sleep(400);
+      return true;
+    } catch (e) {
+      if (Ops.closeMenu) Ops.closeMenu(document);
+      return false;
+    }
+  }
+
+  async function deleteViaApi(chatId) {
+    var bodies = [{ chat_id: chatId }, { chatId: chatId }, { id: chatId }];
+    var i;
+    for (i = 0; i < bodies.length; i++) {
+      var res = await apiFetch(CHAT_SVC + '/DeleteChat', {
+        body: JSON.stringify(bodies[i])
+      });
+      if (res.status === 401 || res.status === 403) rpcErr('UNAUTHORIZED', 'delete ' + res.status);
+      if (res.ok) return true;
+    }
     return false;
   }
 
@@ -1059,6 +1145,10 @@
         try {
           var text = String((args && args.text) || '').trim();
           if (!text) rpcErr('BAD_REQUEST', 'text is required');
+          var title = '';
+          if (args && args.title != null && String(args.title).trim()) {
+            title = Ops.testTitle ? Ops.testTitle(args.title) : String(args.title).trim();
+          }
           await ensureNewChat();
           await waitForIdle();
           var before = turnCount();
@@ -1071,10 +1161,36 @@
             { timeoutMs: 120000, message: 'Kimi chatId timeout' }
           );
           await waitForReply(before);
+          if (title) {
+            var renamed = await renameViaApi(chatId, title);
+            if (!renamed) await renameViaUi(chatId, title);
+          }
           return {
             platform: 'kimi',
             chatId: chatId,
-            title: findTitle(),
+            title: title || findTitle(),
+            url: chatUrl(chatId),
+            updatedAt: new Date().toISOString()
+          };
+        } catch (err) {
+          hostErr(err);
+        }
+      },
+      rename: async function (args) {
+        try {
+          var chatId = args && args.chatId ? String(args.chatId) : '';
+          var title = String((args && args.title) || '').trim();
+          if (!chatId) rpcErr('BAD_REQUEST', 'chatId required');
+          if (!title) rpcErr('BAD_REQUEST', 'title is required');
+          var apiOk = await renameViaApi(chatId, title);
+          if (!apiOk) {
+            var uiOk = await renameViaUi(chatId, title);
+            if (!uiOk) rpcErr('HOST_ERROR', 'Kimi rename unavailable for: ' + chatId);
+          }
+          return {
+            platform: 'kimi',
+            chatId: chatId,
+            title: title,
             url: chatUrl(chatId),
             updatedAt: new Date().toISOString()
           };

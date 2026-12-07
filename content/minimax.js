@@ -865,12 +865,128 @@
     return findModel() + '|' + (signedOut() ? 'out' : 'in') + '|' + document.documentElement.className;
   }
 
+  async function renameViaApi(chatId, title) {
+    var name = String(title || '').trim();
+    if (!name || !chatId) return false;
+    var bodies = [
+      { title: name },
+      { name: name },
+      { session: { title: name } },
+      { session_id: chatId, title: name }
+    ];
+    var paths = [
+      { path: API_BASE + '/session/' + encodeURIComponent(chatId), method: 'PATCH' },
+      { path: API_BASE + '/session/' + encodeURIComponent(chatId), method: 'PUT' },
+      { path: API_BASE + '/session/update', method: 'POST' },
+      { path: API_BASE + '/session/rename', method: 'POST' }
+    ];
+    var i;
+    var j;
+    for (i = 0; i < paths.length; i++) {
+      for (j = 0; j < bodies.length; j++) {
+        var body = Object.assign({}, bodies[j]);
+        if (paths[i].path.indexOf('/session/update') >= 0 || paths[i].path.indexOf('/session/rename') >= 0) {
+          body.session_id = body.session_id || chatId;
+          body.id = body.id || chatId;
+        }
+        var tried = await tryApiJson(paths[i].path, {
+          method: paths[i].method,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        });
+        if (tried.unsigned) return false;
+        if (tried.status === 401 || tried.status === 403) rpcErr('UNAUTHORIZED', 'rename ' + tried.status);
+        if (tried.status === 404) continue;
+        if (tried.ok) return true;
+      }
+    }
+    return false;
+  }
+
+  async function renameViaUi(chatId, title) {
+    var name = String(title || '').trim();
+    if (!name) return false;
+    var nodes = document.querySelectorAll(
+      '[data-session-id], a[href*="chatID="], a[href*="chatId="], a[href*="/mavis"]'
+    );
+    var target = null;
+    var i;
+    for (i = 0; i < nodes.length; i++) {
+      var id = nodes[i].getAttribute('data-session-id') || idFromHref(nodes[i].getAttribute('href') || '');
+      if (id === chatId) {
+        target = nodes[i];
+        break;
+      }
+    }
+    if (!target) return false;
+    var more =
+      target.querySelector('button[aria-label*="More" i], button[aria-haspopup="menu"]') ||
+      (target.parentElement && target.parentElement.querySelector('button[aria-haspopup="menu"]'));
+    if (more) {
+      if (Ops.clickEl) Ops.clickEl(more);
+      else more.click();
+      await Ops.sleep(200);
+    }
+    var renameBtn = null;
+    var items = document.querySelectorAll('[role="menuitem"], button, [role="option"]');
+    for (i = 0; i < items.length; i++) {
+      if (/rename|переимен|edit name|title/i.test(labelOf(items[i]))) {
+        renameBtn = items[i];
+        break;
+      }
+    }
+    if (!renameBtn) return false;
+    if (Ops.clickEl) Ops.clickEl(renameBtn);
+    else renameBtn.click();
+    try {
+      var input = await Ops.waitFor(
+        function () {
+          return (
+            document.querySelector(
+              '[role="dialog"] input, input[type="text"]:focus, textarea:focus'
+            ) || null
+          );
+        },
+        { timeoutMs: 4000, message: 'minimax rename input' }
+      );
+      if (Ops.setNativeValue) Ops.setNativeValue(input, name);
+      else {
+        input.focus();
+        input.value = name;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true })
+      );
+      await Ops.sleep(300);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
   async function deleteViaApi(chatId) {
-    var tried = await tryApiJson(API_BASE + '/session/' + encodeURIComponent(chatId), { method: 'DELETE' });
-    if (tried.unsigned) return false;
-    if (tried.status === 404) rpcErr('NOT_FOUND', 'session not found: ' + chatId);
-    if (tried.status === 401 || tried.status === 403) rpcErr('UNAUTHORIZED', 'delete ' + tried.status);
-    return !!(tried.ok);
+    var paths = [
+      { path: API_BASE + '/session/' + encodeURIComponent(chatId), method: 'DELETE' },
+      {
+        path: API_BASE + '/session/delete',
+        method: 'POST',
+        body: JSON.stringify({ session_id: chatId, id: chatId })
+      }
+    ];
+    var i;
+    for (i = 0; i < paths.length; i++) {
+      var tried = await tryApiJson(paths[i].path, {
+        method: paths[i].method,
+        headers: paths[i].body ? { 'Content-Type': 'application/json' } : undefined,
+        body: paths[i].body
+      });
+      if (tried.unsigned) return false;
+      if (tried.status === 404) continue;
+      if (tried.status === 401 || tried.status === 403) rpcErr('UNAUTHORIZED', 'delete ' + tried.status);
+      if (tried.ok) return true;
+    }
+    return false;
   }
 
   async function deleteViaUi(chatId) {
@@ -1059,6 +1175,10 @@
         try {
           var text = String((args && args.text) || '').trim();
           if (!text) rpcErr('BAD_REQUEST', 'text is required');
+          var title = '';
+          if (args && args.title != null && String(args.title).trim()) {
+            title = Ops.testTitle ? Ops.testTitle(args.title) : String(args.title).trim();
+          }
           requireAuth();
           await ensureNewTask();
           await waitForIdle();
@@ -1073,10 +1193,37 @@
             },
             { timeoutMs: 15000, message: 'MiniMax generation start timeout' }
           ).catch(function () {});
+          if (title) {
+            var renamed = await renameViaApi(chatId, title);
+            if (!renamed) await renameViaUi(chatId, title);
+          }
           return {
             platform: 'minimax',
             chatId: chatId,
-            title: findTitle(),
+            title: title || findTitle(),
+            url: chatUrl(chatId),
+            updatedAt: new Date().toISOString()
+          };
+        } catch (err) {
+          hostErr(err);
+        }
+      },
+      rename: async function (args) {
+        try {
+          var chatId = args && args.chatId ? String(args.chatId) : '';
+          var title = String((args && args.title) || '').trim();
+          if (!chatId) rpcErr('BAD_REQUEST', 'chatId required');
+          if (!title) rpcErr('BAD_REQUEST', 'title is required');
+          requireAuth();
+          var apiOk = await renameViaApi(chatId, title);
+          if (!apiOk) {
+            var uiOk = await renameViaUi(chatId, title);
+            if (!uiOk) rpcErr('HOST_ERROR', 'MiniMax rename unavailable for: ' + chatId);
+          }
+          return {
+            platform: 'minimax',
+            chatId: chatId,
+            title: title,
             url: chatUrl(chatId),
             updatedAt: new Date().toISOString()
           };

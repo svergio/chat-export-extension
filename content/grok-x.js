@@ -1309,11 +1309,80 @@
     return turnsBefore;
   }
 
+  async function renameViaHistory(chatId, title) {
+    var name = String(title || '').trim();
+    if (!name || !chatId) return false;
+    var row = null;
+    var rows = historyRows();
+    var i;
+    for (i = 0; i < rows.length; i++) {
+      if (rows[i].id === chatId) {
+        row = rows[i].el || null;
+        break;
+      }
+    }
+    if (!row) {
+      try {
+        await navigateToChat(chatId);
+      } catch (e) {}
+      rows = historyRows();
+      for (i = 0; i < rows.length; i++) {
+        if (rows[i].id === chatId) {
+          row = rows[i].el || null;
+          break;
+        }
+      }
+    }
+    if (!row) return false;
+    var more =
+      (row.parentElement && row.parentElement.querySelector(MORE_SELECTOR)) ||
+      row.querySelector(MORE_SELECTOR);
+    if (!more || !Ops.openMenu) return false;
+    var menu = await Ops.openMenu(more, { message: 'grok-x rename menu' }).catch(function () {
+      return null;
+    });
+    if (!menu) return false;
+    var picked = Ops.pickMenuItem
+      ? Ops.pickMenuItem(menu, /переимен|rename|edit name|изменить назван/i)
+      : null;
+    if (!picked) {
+      if (Ops.closeMenu) Ops.closeMenu(document);
+      return false;
+    }
+    try {
+      var input = await Ops.waitFor(
+        function () {
+          return (
+            document.querySelector(
+              '[role="dialog"] input, [role="dialog"] textarea, input[type="text"]:focus, textarea:focus'
+            ) || null
+          );
+        },
+        { timeoutMs: 5000, message: 'grok-x rename input' }
+      );
+      if (Ops.setNativeValue) Ops.setNativeValue(input, name);
+      else {
+        input.focus();
+        input.value = name;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true })
+      );
+      await Ops.sleep(400);
+      if (titleCache) titleCache[chatId] = name;
+      return true;
+    } catch (e) {
+      if (Ops.closeMenu) Ops.closeMenu(document);
+      return false;
+    }
+  }
+
   async function waitConversationIdAfterSubmit(opts) {
     opts = opts || {};
     var known = opts.knownIds || {};
     var turnsBefore = opts.turnsBefore;
-    var timeoutMs = opts.timeoutMs != null ? opts.timeoutMs : 90000;
+    var timeoutMs = opts.timeoutMs != null ? opts.timeoutMs : 180000;
     var started = Date.now();
     var apiAt = 0;
     while (Date.now() - started < timeoutMs) {
@@ -1619,15 +1688,48 @@
         try {
           var text = String((args && args.text) || '').trim();
           if (!text) rpcErr('BAD_REQUEST', 'text is required');
+          var title = '';
+          if (args && args.title != null && String(args.title).trim()) {
+            title = Ops.testTitle ? Ops.testTitle(args.title) : String(args.title).trim();
+          }
           await ensureNewChat();
           var knownIds = await snapshotConversationIds();
           await applyOptions(args);
           var turnsBefore = await submitComposerText(text);
-          var chatId = await waitConversationIdAfterSubmit({ knownIds: knownIds, turnsBefore: turnsBefore });
+          var chatId = await waitConversationIdAfterSubmit({
+            knownIds: knownIds,
+            turnsBefore: turnsBefore,
+            timeoutMs: 180000
+          });
+          try {
+            await waitAssistantReply(turnsBefore, 120000);
+          } catch (eWait) {}
+          if (title) {
+            var renamed = await renameViaHistory(chatId, title);
+            if (renamed && titleCache) titleCache[chatId] = title;
+          }
           return {
             platform: PLATFORM,
             chatId: chatId,
-            title: findTitle(activeRoot()),
+            title: title || findTitle(activeRoot()),
+            url: chatUrl(chatId),
+            updatedAt: new Date().toISOString()
+          };
+        } catch (err) {
+          hostErr(err);
+        }
+      },
+      rename: async function (args) {
+        try {
+          var chatId = requireChatId(args);
+          var title = String((args && args.title) || '').trim();
+          if (!title) rpcErr('BAD_REQUEST', 'title is required');
+          var ok = await renameViaHistory(chatId, title);
+          if (!ok) rpcErr('HOST_ERROR', 'Grok X rename unavailable for: ' + chatId);
+          return {
+            platform: PLATFORM,
+            chatId: chatId,
+            title: title,
             url: chatUrl(chatId),
             updatedAt: new Date().toISOString()
           };
