@@ -276,16 +276,142 @@
   }
 
   function findModel() {
-    var btn =
-      document.querySelector('button[aria-label="Select Model"]') ||
-      document.querySelector('button[aria-label*="Model" i]') ||
-      document.querySelector('button[aria-label*="Модел" i]');
+    var btn = findModelButton();
     if (!btn) return '';
     var aria = (btn.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
-    var labeled = aria.match(/^(?:Model|Модель)\s*[:：]?\s*(.+)$/i);
+    var labeled = aria.match(/^(?:Model|Модель|Select Model)\s*[:：]?\s*(.+)$/i);
     if (labeled && labeled[1]) return labeled[1].trim();
     var t = (btn.textContent || '').replace(/\s+/g, ' ').trim();
     return t && t.length < 64 ? t : '';
+  }
+
+  function findModelButton() {
+    return (
+      document.querySelector('button[aria-label="Select Model"]') ||
+      document.querySelector('button[aria-label*="Model" i]') ||
+      document.querySelector('button[aria-label*="Модел" i]')
+    );
+  }
+
+  function findThinkingSelector() {
+    return document.querySelector('.qwen-thinking-selector');
+  }
+
+  function findFileInput() {
+    var shell = document.querySelector('#message-input-container, .message-input-container');
+    if (shell) {
+      var inp = shell.querySelector('input[type="file"]');
+      if (inp) return inp;
+    }
+    return document.querySelector('input[type="file"]');
+  }
+
+  function modelIdsMatch(a, b) {
+    var idA = Ops.normalizeId ? Ops.normalizeId(a || '') : String(a || '').toLowerCase();
+    var idB = Ops.normalizeId ? Ops.normalizeId(b || '') : String(b || '').toLowerCase();
+    if (!idA || !idB) return false;
+    if (idA === idB) return true;
+    var short = idA.length < idB.length ? idA : idB;
+    var long = idA.length < idB.length ? idB : idA;
+    return short.length >= 4 && long.indexOf(short) === 0;
+  }
+
+  function clearCapCache() {
+    capsCache = { key: '', data: null };
+  }
+
+  async function applyModelChoice(wanted) {
+    var want = String(wanted || '').trim();
+    if (!want) return '';
+    if (modelIdsMatch(findModel(), want)) return findModel();
+    var btn = findModelButton();
+    if (!btn) rpcErr('OPTION_NOT_FOUND', 'model: ' + want);
+    if (!Ops.openMenu || !Ops.pickMenuItem) rpcErr('OPTION_NOT_FOUND', 'model menu helpers unavailable');
+    var menu;
+    try {
+      menu = await Ops.openMenu(btn, { timeoutMs: 6000, retries: 1, message: 'Qwen model menu did not open' });
+    } catch (e) {
+      rpcErr('OPTION_NOT_FOUND', 'model menu did not open: ' + want);
+    }
+    var picked = Ops.pickMenuItem(menu, function (it) {
+      return (
+        modelIdsMatch(it.label, want) ||
+        String(it.label || '')
+          .toLowerCase()
+          .indexOf(want.toLowerCase()) >= 0
+      );
+    });
+    Ops.closeMenu(document);
+    if (!picked) rpcErr('OPTION_NOT_FOUND', 'model: ' + want);
+    if (picked.disabled || picked.locked) rpcErr('OPTION_LOCKED', 'model: ' + want);
+    clearCapCache();
+    return picked.label || want;
+  }
+
+  async function applyThinkingChoice(wanted) {
+    var want = String(wanted || '').trim();
+    if (!want) return;
+    var chip = findThinkingSelector();
+    if (!chip) rpcErr('OPTION_NOT_FOUND', 'thinking: ' + want);
+    var cur = (chip.textContent || '').replace(/\s+/g, ' ').trim();
+    var wantId = Ops.normalizeId ? Ops.normalizeId(want) : want.toLowerCase();
+    var curId = Ops.normalizeId ? Ops.normalizeId(cur) : cur.toLowerCase();
+    if (curId === wantId || (curId && wantId && (curId.indexOf(wantId) >= 0 || wantId.indexOf(curId) >= 0))) return;
+    if (!Ops.openMenu) rpcErr('OPTION_NOT_FOUND', 'thinking menu helpers unavailable');
+    var menu = await Ops.openMenu(chip, { timeoutMs: 6000, retries: 1, message: 'Qwen thinking menu did not open' }).catch(
+      function () {
+        return null;
+      }
+    );
+    if (!menu) rpcErr('OPTION_NOT_FOUND', 'thinking menu did not open: ' + want);
+    var picked = Ops.pickMenuItem(menu, function (it) {
+      var lid = Ops.normalizeId ? Ops.normalizeId(it.label) : String(it.label || '').toLowerCase();
+      return lid === wantId || lid.indexOf(wantId) >= 0 || wantId.indexOf(lid) >= 0;
+    });
+    Ops.closeMenu(document);
+    if (!picked) rpcErr('OPTION_NOT_FOUND', 'thinking: ' + want);
+    clearCapCache();
+  }
+
+  async function applyWireFiles(files) {
+    var list = Array.isArray(files) ? files : [];
+    if (!list.length) return;
+    var input = findFileInput();
+    if (!input) rpcErr('ATTACH_UNSUPPORTED', 'file input not found');
+    var n = Ops.setFileInputFiles(input, list);
+    var names = list
+      .map(function (f) {
+        return f && f.name;
+      })
+      .filter(Boolean);
+    if (Ops.waitAttachChips) {
+      await Ops.waitAttachChips(document, n, {
+        timeoutMs: 120000,
+        names: names,
+        fileInput: input,
+        allowSpinner: true,
+        message: 'ATTACH_TIMEOUT'
+      });
+    } else {
+      await Ops.sleep(800);
+    }
+    clearCapCache();
+  }
+
+  async function applyOptions(args) {
+    args = args || {};
+    if (args.model != null && String(args.model).trim()) await applyModelChoice(args.model);
+    if (args.mode != null && String(args.mode).trim()) await applyThinkingChoice(args.mode);
+    if (args.toggles && args.toggles.length) {
+      var i;
+      for (i = 0; i < args.toggles.length; i++) {
+        var slug = Ops.normalizeId ? Ops.normalizeId(args.toggles[i]) : String(args.toggles[i]);
+        if (slug === 'thinking' || slug === 'thinking_mode' || slug === 'think') await applyThinkingChoice(args.toggles[i]);
+        else rpcErr('OPTION_NOT_FOUND', 'toggle: ' + args.toggles[i]);
+      }
+    }
+    if (args.files && args.files.length) await applyWireFiles(args.files);
+    return {};
   }
 
   function sessionUser() {
@@ -651,6 +777,15 @@
     });
   }
 
+  function attachMeta() {
+    var input = findFileInput();
+    return {
+      supported: !!input,
+      multiple: !!(input && input.multiple),
+      accept: input && input.getAttribute('accept') ? String(input.getAttribute('accept')).split(',') : []
+    };
+  }
+
   function detectCapabilitiesFromDom() {
     var model = findModel();
     var models = [];
@@ -665,7 +800,7 @@
       modes: [],
       toggles: toggles,
       tools: [],
-      attach: { supported: false, multiple: false, accept: [] },
+      attach: attachMeta(),
       current: {
         model: model ? (Ops.normalizeId ? Ops.normalizeId(model) : model) : models[0] && models[0].id,
         toggles: []
@@ -707,7 +842,7 @@
         modes: [],
         toggles: toggles,
         tools: [],
-        attach: { supported: false, multiple: false, accept: [] },
+        attach: attachMeta(),
         current: {
           model: model ? (Ops.normalizeId ? Ops.normalizeId(model) : model) : models[0] && models[0].id,
           toggles: []
@@ -827,6 +962,7 @@
           if (!chatId) rpcErr('BAD_REQUEST', 'chatId required');
           if (!text) rpcErr('BAD_REQUEST', 'text is required');
           await navigateToChat(chatId);
+          await applyOptions(args);
           await waitForIdle();
           var before = turnCount();
           await submitComposer(text);
@@ -847,6 +983,7 @@
           var text = String((args && args.text) || '').trim();
           if (!text) rpcErr('BAD_REQUEST', 'text is required');
           await ensureNewChat();
+          await applyOptions(args);
           var before = turnCount();
           await submitComposer(text);
           var chatId = await Ops.waitFor(

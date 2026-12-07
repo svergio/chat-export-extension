@@ -986,23 +986,195 @@
     return (findModel() || '') + '|' + location.pathname;
   }
 
+  function clearCapCache() {
+    capsCache = { key: '', data: null };
+  }
+
+  function findFileInput() {
+    return document.querySelector('input[type="file"].hidden-input, input[type="file"]');
+  }
+
+  function attachMeta() {
+    var input = findFileInput();
+    return {
+      supported: !!input,
+      multiple: !!(input && input.multiple),
+      accept: input && input.getAttribute('accept') ? String(input.getAttribute('accept')).split(',') : []
+    };
+  }
+
+  async function fetchModelsFromApi() {
+    try {
+      var res = await apiFetch('/apiv2/kimi.gateway.config.v1.ConfigService/GetAvailableModels', {
+        body: JSON.stringify({})
+      });
+      if (!res.ok) return [];
+      var data = await res.json();
+      var raw =
+        (data && data.models) ||
+        (data && data.available_models) ||
+        (data && data.data && data.data.models) ||
+        [];
+      if (!Array.isArray(raw)) return [];
+      var models = [];
+      var i;
+      for (i = 0; i < raw.length; i++) {
+        var row = raw[i];
+        if (!row) continue;
+        var id = row.id || row.model_id || row.name;
+        if (!id) continue;
+        models.push({
+          id: Ops.normalizeId ? Ops.normalizeId(id) : id,
+          label: row.display_name || row.name || id,
+          kind: 'model'
+        });
+      }
+      return models;
+    } catch (e) {
+      return [];
+    }
+  }
+
+  async function openChipMenu(chip) {
+    if (!chip) return null;
+    if (Ops.openMenu) {
+      return Ops.openMenu(chip, { timeoutMs: 6000, retries: 1, message: 'Kimi menu did not open' }).catch(function () {
+        return null;
+      });
+    }
+    Ops.clickEl(chip);
+    await Ops.sleep(400);
+    return document.querySelector('[role="menu"], [role="listbox"], .dropdown-menu');
+  }
+
+  async function applyEffortOrModelFromChip(wanted) {
+    var want = String(wanted || '').trim();
+    if (!want) return;
+    var chip = findModelChip(document);
+    if (!chip) rpcErr('OPTION_NOT_FOUND', 'model: ' + want);
+    var cur = (chip.textContent || '').replace(/\s+/g, ' ').trim();
+    if (Ops.matchOption && Ops.matchOption([{ id: Ops.normalizeId(cur), label: cur }], want)) return;
+    var menu = await openChipMenu(chip);
+    if (!menu) rpcErr('OPTION_NOT_FOUND', 'model menu did not open: ' + want);
+    var picked = Ops.pickMenuItem
+      ? Ops.pickMenuItem(menu, function (it) {
+          return Ops.matchOption
+            ? !!Ops.matchOption([{ id: Ops.normalizeId(it.label), label: it.label }], want)
+            : String(it.label || '')
+                .toLowerCase()
+                .indexOf(want.toLowerCase()) >= 0;
+        })
+      : null;
+    if (Ops.closeMenu) Ops.closeMenu(document);
+    if (!picked) rpcErr('OPTION_NOT_FOUND', 'model: ' + want);
+    if (picked.disabled || picked.locked) rpcErr('OPTION_LOCKED', 'model: ' + want);
+    clearCapCache();
+  }
+
+  async function applyToolkitModelChoice(wanted) {
+    var want = String(wanted || '').trim();
+    if (!want) return;
+    var toolkit = findToolkitButton(document);
+    if (!toolkit) {
+      await applyEffortOrModelFromChip(want);
+      return;
+    }
+    var menu = await openChipMenu(toolkit);
+    if (!menu) {
+      await applyEffortOrModelFromChip(want);
+      return;
+    }
+    var picked = Ops.pickMenuItem
+      ? Ops.pickMenuItem(menu, function (it) {
+          return (
+            Ops.matchOption &&
+            !!Ops.matchOption([{ id: Ops.normalizeId(it.label), label: it.label }], want)
+          );
+        })
+      : null;
+    if (Ops.closeMenu) Ops.closeMenu(document);
+    if (!picked) {
+      await applyEffortOrModelFromChip(want);
+      return;
+    }
+    if (picked.disabled || picked.locked) rpcErr('OPTION_LOCKED', 'model: ' + want);
+    clearCapCache();
+  }
+
+  async function applyWireFiles(files) {
+    var list = Array.isArray(files) ? files : [];
+    if (!list.length) return;
+    var input = findFileInput();
+    if (!input) rpcErr('ATTACH_UNSUPPORTED', 'file input not found');
+    var n = Ops.setFileInputFiles(input, list);
+    var names = list
+      .map(function (f) {
+        return f && f.name;
+      })
+      .filter(Boolean);
+    if (Ops.waitAttachChips) {
+      await Ops.waitAttachChips(document, n, {
+        timeoutMs: 120000,
+        names: names,
+        fileInput: input,
+        allowSpinner: true,
+        message: 'ATTACH_TIMEOUT'
+      });
+    } else {
+      await Ops.sleep(800);
+    }
+    clearCapCache();
+  }
+
+  async function applyOptions(args) {
+    args = args || {};
+    if (args.model != null && String(args.model).trim()) await applyToolkitModelChoice(args.model);
+    if (args.mode != null && String(args.mode).trim()) await applyEffortOrModelFromChip(args.mode);
+    if (args.toggles && args.toggles.length) {
+      var i;
+      for (i = 0; i < args.toggles.length; i++) {
+        var slug = Ops.normalizeId ? Ops.normalizeId(args.toggles[i]) : String(args.toggles[i]);
+        if (slug === 'thinking' || slug === 'think') await applyEffortOrModelFromChip('high');
+        else rpcErr('OPTION_NOT_FOUND', 'toggle: ' + args.toggles[i]);
+      }
+    }
+    if (args.files && args.files.length) await applyWireFiles(args.files);
+    return {};
+  }
+
   async function detectCapabilities() {
-    var model = findModel();
-    var models = model
-      ? [{ id: Ops.normalizeId ? Ops.normalizeId(model) : model, label: model, kind: 'model' }]
-      : [{ id: 'default', label: 'Default', kind: 'model' }];
+    var models = await fetchModelsFromApi();
+    var chipLabel = findModel();
+    if (!models.length && chipLabel) {
+      models.push({ id: Ops.normalizeId ? Ops.normalizeId(chipLabel) : chipLabel, label: chipLabel, kind: 'model' });
+    }
+    if (!models.length) models.push({ id: 'default', label: 'Default', kind: 'model' });
+    var modes = [];
+    if (chipLabel) {
+      modes.push({
+        id: Ops.normalizeId ? Ops.normalizeId(chipLabel) : chipLabel,
+        label: chipLabel,
+        kind: 'mode'
+      });
+    }
+    if (!modes.length) modes.push({ id: 'chat', label: 'Chat', kind: 'mode' });
+    var toggles = [];
+    if (/быстр|fast/i.test(chipLabel)) toggles.push({ id: 'fast', label: chipLabel, kind: 'toggle' });
+    if (/высок|high/i.test(chipLabel)) toggles.push({ id: 'high', label: chipLabel, kind: 'toggle' });
     return {
       platform: 'kimi',
       projectsSupported: false,
       models: models,
-      modes: [{ id: 'chat', label: 'Chat', kind: 'mode' }],
-      toggles: [],
+      modes: modes,
+      toggles: toggles,
       tools: [],
-      attach: { supported: false, multiple: false, accept: [] },
+      attach: attachMeta(),
       current: {
         model: models[0] && models[0].id,
-        mode: 'chat',
-        toggles: []
+        mode: modes[0] && modes[0].id,
+        toggles: toggles.map(function (t) {
+          return t.id;
+        })
       },
       detectedAt: new Date().toISOString()
     };
@@ -1126,6 +1298,7 @@
           if (!chatId) rpcErr('BAD_REQUEST', 'chatId required');
           if (!text) rpcErr('BAD_REQUEST', 'text is required');
           await navigateToChat(chatId);
+          await applyOptions(args);
           await waitForIdle();
           var before = turnCount();
           await submitComposer(text);
@@ -1150,6 +1323,7 @@
             title = Ops.testTitle ? Ops.testTitle(args.title) : String(args.title).trim();
           }
           await ensureNewChat();
+          await applyOptions(args);
           await waitForIdle();
           var before = turnCount();
           await submitComposer(text);

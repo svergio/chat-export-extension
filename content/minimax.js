@@ -811,6 +811,97 @@
     });
   }
 
+  function clearCapCache() {
+    capsCache = { key: '', data: null };
+  }
+
+  function findAttachButton() {
+    return (
+      document.querySelector('[data-testid="attach-button"]') ||
+      document.querySelector('[aria-label="Add attachment"]')
+    );
+  }
+
+  function findFileInput() {
+    return document.querySelector('input[type="file"]');
+  }
+
+  function modelIdsMatch(a, b) {
+    var idA = Ops.normalizeId ? Ops.normalizeId(a || '') : String(a || '').toLowerCase();
+    var idB = Ops.normalizeId ? Ops.normalizeId(b || '') : String(b || '').toLowerCase();
+    if (!idA || !idB) return false;
+    if (idA === idB) return true;
+    var short = idA.length < idB.length ? idA : idB;
+    var long = idA.length < idB.length ? idB : idA;
+    return short.length >= 4 && long.indexOf(short) === 0;
+  }
+
+  async function applyModelChoice(wanted) {
+    var want = String(wanted || '').trim();
+    if (!want) return '';
+    if (modelIdsMatch(findModel(), want)) return findModel();
+    var btn = findModelButton();
+    if (!btn) rpcErr('OPTION_NOT_FOUND', 'model: ' + want);
+    if (!Ops.openMenu || !Ops.pickMenuItem) rpcErr('OPTION_NOT_FOUND', 'model menu helpers unavailable');
+    var menu;
+    try {
+      menu = await Ops.openMenu(btn, { timeoutMs: 6000, retries: 1, message: 'MiniMax model menu did not open' });
+    } catch (e) {
+      rpcErr('OPTION_NOT_FOUND', 'model menu did not open: ' + want);
+    }
+    var picked = Ops.pickMenuItem(menu, function (it) {
+      return modelIdsMatch(it.label, want) || String(it.label || '').toLowerCase().indexOf(want.toLowerCase()) >= 0;
+    });
+    Ops.closeMenu(document);
+    if (!picked) rpcErr('OPTION_NOT_FOUND', 'model: ' + want);
+    if (picked.disabled || picked.locked) rpcErr('OPTION_LOCKED', 'model: ' + want);
+    clearCapCache();
+    return picked.label || want;
+  }
+
+  async function applyWireFiles(files) {
+    var list = Array.isArray(files) ? files : [];
+    if (!list.length) return;
+    var input = findFileInput();
+    if (!input) {
+      var attach = findAttachButton();
+      if (attach) Ops.clickEl(attach);
+      input = await Ops.waitFor(findFileInput, { timeoutMs: 8000, message: 'ATTACH_UNSUPPORTED' }).catch(function () {
+        return null;
+      });
+    }
+    if (!input) rpcErr('ATTACH_UNSUPPORTED', 'file input not found');
+    var n = Ops.setFileInputFiles(input, list);
+    var names = list
+      .map(function (f) {
+        return f && f.name;
+      })
+      .filter(Boolean);
+    if (Ops.waitAttachChips) {
+      await Ops.waitAttachChips(document, n, {
+        timeoutMs: 120000,
+        names: names,
+        fileInput: input,
+        allowSpinner: true,
+        message: 'ATTACH_TIMEOUT'
+      });
+    } else {
+      await Ops.sleep(800);
+    }
+    clearCapCache();
+  }
+
+  async function applyOptions(args) {
+    args = args || {};
+    if (args.model != null && String(args.model).trim()) await applyModelChoice(args.model);
+    if (args.mode != null && String(args.mode).trim()) {
+      var modeId = Ops.normalizeId ? Ops.normalizeId(args.mode) : String(args.mode).toLowerCase();
+      if (modeId !== 'agent') rpcErr('OPTION_NOT_FOUND', 'mode: ' + args.mode);
+    }
+    if (args.files && args.files.length) await applyWireFiles(args.files);
+    return {};
+  }
+
   async function detectCapabilities() {
     var models = [];
     var cfg = await tryApiJson(API_BASE + '/config');
@@ -835,7 +926,8 @@
     if (!models.length) {
       models.push({ id: 'default', label: 'Default', kind: 'model' });
     }
-    var attach = document.querySelector('[data-testid="attach-button"], [aria-label="Add attachment"]');
+    var attachBtn = findAttachButton();
+    var fileInput = findFileInput();
     return {
       platform: 'minimax',
       projectsSupported: false,
@@ -844,9 +936,9 @@
       toggles: [],
       tools: [],
       attach: {
-        supported: !!attach,
-        multiple: true,
-        accept: []
+        supported: !!(attachBtn || fileInput),
+        multiple: !!(fileInput && fileInput.multiple),
+        accept: fileInput && fileInput.getAttribute('accept') ? String(fileInput.getAttribute('accept')).split(',') : []
       },
       current: {
         model: cur
@@ -1156,6 +1248,7 @@
           if (!text) rpcErr('BAD_REQUEST', 'text is required');
           requireAuth();
           await navigateToChat(chatId);
+          await applyOptions(args);
           await waitForIdle();
           var before = turnCount();
           await submitComposer(text);
@@ -1181,6 +1274,7 @@
           }
           requireAuth();
           await ensureNewTask();
+          await applyOptions(args);
           await waitForIdle();
           var before = turnCount();
           await submitComposer(text);

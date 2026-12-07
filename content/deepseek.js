@@ -647,6 +647,122 @@
     return (findModel() || '') + '|' + location.pathname;
   }
 
+  function clearCapCache() {
+    capsCache = { key: '', data: null };
+  }
+
+  function findFileInput() {
+    var input = document.querySelector('input[type="file"]');
+    return input || null;
+  }
+
+  function attachMeta() {
+    var input = findFileInput();
+    return {
+      supported: !!input,
+      multiple: !!(input && input.multiple),
+      accept: input && input.getAttribute('accept') ? String(input.getAttribute('accept')).split(',') : []
+    };
+  }
+
+  function isToggleSelected(btn) {
+    return !!(btn && /\bds-toggle-button--selected\b/.test(String(btn.className || '')));
+  }
+
+  function findComposerToggle(matcher) {
+    var pills = findModePillButtons();
+    var i;
+    for (i = 0; i < pills.length; i++) {
+      if (matcher(labelOf(pills[i]))) return pills[i];
+    }
+    return null;
+  }
+
+  function deepThinkToggle() {
+    return findComposerToggle(function (blob) {
+      return /deepthink|глубок.*мышл|мышлен/i.test(blob);
+    });
+  }
+
+  function searchToggle() {
+    return findComposerToggle(function (blob) {
+      return /search|умн.*поиск|поиск/i.test(blob) && !/deepthink|мышлен/i.test(blob);
+    });
+  }
+
+  async function applyComposerToggle(btn, enable) {
+    if (!btn) rpcErr('OPTION_NOT_FOUND', 'composer toggle missing');
+    var on = isToggleSelected(btn);
+    if (!!enable !== on) Ops.clickEl(btn);
+    clearCapCache();
+  }
+
+  async function applyModelChoice(wanted) {
+    var want = String(wanted || '').trim();
+    if (!want) return;
+    var pills = findModePillButtons();
+    var i;
+    for (i = 0; i < pills.length; i++) {
+      var blob = labelOf(pills[i]);
+      if (/deepthink|search|мышлен|поиск/i.test(blob)) continue;
+      var id = Ops.normalizeId ? Ops.normalizeId(blob) : blob.toLowerCase();
+      var wantId = Ops.normalizeId ? Ops.normalizeId(want) : want.toLowerCase();
+      if (id === wantId || blob.toLowerCase().indexOf(want.toLowerCase()) >= 0) {
+        if (!isToggleSelected(pills[i])) Ops.clickEl(pills[i]);
+        clearCapCache();
+        return;
+      }
+    }
+    rpcErr('OPTION_NOT_FOUND', 'model: ' + want);
+  }
+
+  async function applyWireFiles(files) {
+    var list = Array.isArray(files) ? files : [];
+    if (!list.length) return;
+    var input = findFileInput();
+    if (!input) rpcErr('ATTACH_UNSUPPORTED', 'file input not found');
+    var n = Ops.setFileInputFiles(input, list);
+    var names = list
+      .map(function (f) {
+        return f && f.name;
+      })
+      .filter(Boolean);
+    if (Ops.waitAttachChips) {
+      await Ops.waitAttachChips(document, n, {
+        timeoutMs: 120000,
+        names: names,
+        fileInput: input,
+        allowSpinner: true,
+        message: 'ATTACH_TIMEOUT'
+      });
+    } else {
+      await Ops.sleep(800);
+    }
+    clearCapCache();
+  }
+
+  async function applyOptions(args) {
+    args = args || {};
+    if (args.model != null && String(args.model).trim()) await applyModelChoice(args.model);
+    if (args.mode != null && String(args.mode).trim()) {
+      var modeId = Ops.normalizeId ? Ops.normalizeId(args.mode) : String(args.mode).toLowerCase();
+      if (modeId === 'deepthink' || modeId === 'think') await applyComposerToggle(deepThinkToggle(), true);
+      else if (modeId === 'search') await applyComposerToggle(searchToggle(), true);
+      else rpcErr('OPTION_NOT_FOUND', 'mode: ' + args.mode);
+    }
+    if (args.toggles && args.toggles.length) {
+      var t;
+      for (t = 0; t < args.toggles.length; t++) {
+        var slug = Ops.normalizeId ? Ops.normalizeId(args.toggles[t]) : String(args.toggles[t]);
+        if (slug === 'deepthink' || slug === 'think') await applyComposerToggle(deepThinkToggle(), true);
+        else if (slug === 'search') await applyComposerToggle(searchToggle(), true);
+        else rpcErr('OPTION_NOT_FOUND', 'toggle: ' + args.toggles[t]);
+      }
+    }
+    if (args.files && args.files.length) await applyWireFiles(args.files);
+    return {};
+  }
+
   async function detectCapabilities() {
     var models = [];
     try {
@@ -661,23 +777,38 @@
             var j;
             for (j = 0; j < cfgs.length; j++) {
               if (cfgs[j] && cfgs[j].enabled !== false && cfgs[j].model_type) {
-                models.push({ id: String(cfgs[j].model_type), label: String(cfgs[j].model_type) });
+                var locked = cfgs[j].enabled === false;
+                models.push({
+                  id: String(cfgs[j].model_type),
+                  label: String(cfgs[j].model_type),
+                  kind: 'model',
+                  locked: locked
+                });
               }
             }
           }
         }
       }
     } catch (e) {}
+    var toggles = [];
+    if (deepThinkToggle()) toggles.push({ id: 'deepthink', label: 'DeepThink', kind: 'toggle' });
+    if (searchToggle()) toggles.push({ id: 'search', label: 'Search', kind: 'toggle' });
+    var currentToggles = [];
+    if (isToggleSelected(deepThinkToggle())) currentToggles.push('deepthink');
+    if (isToggleSelected(searchToggle())) currentToggles.push('search');
     return {
       platform: 'deepseek',
       projectsSupported: false,
       models: models,
-      modes: [
-        { id: 'deepthink', label: 'DeepThink', kind: 'toggle' },
-        { id: 'search', label: 'Search', kind: 'toggle' }
-      ],
+      modes: [],
+      toggles: toggles,
       tools: [],
-      attach: { supported: false, multiple: false, accept: [] }
+      attach: attachMeta(),
+      current: {
+        model: findModel() ? Ops.normalizeId(findModel()) : models[0] && models[0].id,
+        toggles: currentToggles
+      },
+      detectedAt: new Date().toISOString()
     };
   }
 
@@ -997,6 +1128,7 @@
           if (!chatId) rpcErr('BAD_REQUEST', 'chatId required');
           if (!text) rpcErr('BAD_REQUEST', 'text is required');
           await navigateToChat(chatId);
+          await applyOptions(args);
           await waitForIdle();
           var before = turnCount();
           await submitComposer(text);
@@ -1038,6 +1170,7 @@
           } catch (createApiErr) {
             await ensureHomeComposer();
           }
+          await applyOptions(args);
           await waitForIdle();
           var before = turnCount();
           await submitComposer(text);

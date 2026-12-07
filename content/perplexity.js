@@ -181,6 +181,113 @@
     return picked.label || want;
   }
 
+  function findAttachButton() {
+    return (
+      findByLabel('button', /add files|добавить файл|attach|прикреп/i, document) ||
+      findByLabel('button', /upload|загруз/i, document)
+    );
+  }
+
+  function findFileInput() {
+    var inputs = document.querySelectorAll('input[type="file"]');
+    var i;
+    for (i = 0; i < inputs.length; i++) {
+      if (inputs[i]) return inputs[i];
+    }
+    return null;
+  }
+
+  function attachMeta() {
+    var input = findFileInput();
+    var btn = findAttachButton();
+    return {
+      supported: !!(input || btn),
+      multiple: !!(input && input.multiple),
+      accept: input && input.getAttribute('accept') ? String(input.getAttribute('accept')).split(',') : []
+    };
+  }
+
+  function findModeToggleGroup() {
+    return document.querySelector('[data-testid="ask-input-mode-toggle-indicator"]') || null;
+  }
+
+  async function applyModeChoice(wanted) {
+    var want = String(wanted || '').trim();
+    if (!want) return;
+    var wantId = Ops.normalizeId ? Ops.normalizeId(want) : want.toLowerCase();
+    var group = findModeToggleGroup();
+    var scope = group ? group.parentElement || group : document;
+    var buttons = scope.querySelectorAll('button');
+    var i;
+    for (i = 0; i < buttons.length; i++) {
+      if (!visible(buttons[i])) continue;
+      var blob = (buttons[i].textContent || '').replace(/\s+/g, ' ').trim();
+      if (
+        (wantId === 'search' && /search|поиск/i.test(blob)) ||
+        (wantId === 'computer' && /computer|компьютер/i.test(blob)) ||
+        (wantId === 'deep-research' && /deep|глубок/i.test(blob))
+      ) {
+        if (buttons[i].disabled || buttons[i].getAttribute('aria-disabled') === 'true') {
+          rpcErr('OPTION_LOCKED', 'mode: ' + want);
+        }
+        Ops.clickEl(buttons[i]);
+        return;
+      }
+    }
+    rpcErr('OPTION_NOT_FOUND', 'mode: ' + want);
+  }
+
+  async function applyDeepResearchToggle() {
+    await applyModeChoice('deep-research');
+  }
+
+  async function applyWireFiles(files) {
+    var list = Array.isArray(files) ? files : [];
+    if (!list.length) return;
+    var input = findFileInput();
+    if (!input) {
+      var attach = findAttachButton();
+      if (attach) Ops.clickEl(attach);
+      input = await Ops.waitFor(findFileInput, { timeoutMs: 8000, message: 'ATTACH_UNSUPPORTED' }).catch(function () {
+        return null;
+      });
+    }
+    if (!input) rpcErr('ATTACH_UNSUPPORTED', 'file input not found');
+    var n = Ops.setFileInputFiles(input, list);
+    var names = list
+      .map(function (f) {
+        return f && f.name;
+      })
+      .filter(Boolean);
+    if (Ops.waitAttachChips) {
+      await Ops.waitAttachChips(document, n, {
+        timeoutMs: 120000,
+        names: names,
+        fileInput: input,
+        allowSpinner: true,
+        message: 'ATTACH_TIMEOUT'
+      });
+    } else {
+      await Ops.sleep(800);
+    }
+  }
+
+  async function applyOptions(args) {
+    args = args || {};
+    if (args.model != null && String(args.model).trim()) await applyModelChoice(args.model);
+    if (args.mode != null && String(args.mode).trim()) await applyModeChoice(args.mode);
+    if (args.toggles && args.toggles.length) {
+      var t;
+      for (t = 0; t < args.toggles.length; t++) {
+        var slug = Ops.normalizeId ? Ops.normalizeId(args.toggles[t]) : String(args.toggles[t]);
+        if (slug === 'deep-research' || slug === 'research') await applyDeepResearchToggle();
+        else rpcErr('OPTION_NOT_FOUND', 'toggle: ' + args.toggles[t]);
+      }
+    }
+    if (args.files && args.files.length) await applyWireFiles(args.files);
+    return {};
+  }
+
   function findUserMeta() {
     return { userName: '', userHandle: '', userEmail: '' };
   }
@@ -771,14 +878,24 @@
       var cur = findModel();
       if (cur) models.push({ id: Ops.normalizeId ? Ops.normalizeId(cur) : cur, label: cur, kind: 'model' });
     }
+    var projectsSupported = false;
+    try {
+      var cp = await apiFetch('/rest/collections/list_user_collections' + API_QS);
+      if (cp.ok) projectsSupported = true;
+    } catch (ePr) {}
+    var modes = [{ id: 'search', label: 'Search', kind: 'mode' }];
+    if (findModeToggleGroup()) modes.push({ id: 'computer', label: 'Computer', kind: 'mode' });
+    var toggles = [];
+    var deepBtn = findByLabel('button', /deep research|глубок.*исслед/i, document);
+    if (deepBtn) toggles.push({ id: 'deep-research', label: labelOf(deepBtn), kind: 'toggle' });
     return {
       platform: 'perplexity',
-      projectsSupported: false,
+      projectsSupported: projectsSupported,
       models: models,
-      modes: [{ id: 'search', label: 'Search', kind: 'mode' }],
-      toggles: [],
+      modes: modes,
+      toggles: toggles,
       tools: [],
-      attach: { supported: true, multiple: true, accept: [] },
+      attach: attachMeta(),
       current: { model: findModel() ? Ops.normalizeId(findModel()) : undefined, mode: 'search', toggles: [] },
       detectedAt: new Date().toISOString()
     };
@@ -877,7 +994,7 @@
           var text = String((args && args.text) || '').trim();
           if (!text) rpcErr('BAD_REQUEST', 'text is required');
           await ensureNewChat();
-          await applyModelChoice(args && args.model);
+          await applyOptions(args);
           await submitComposer(text);
           var chatId = await Ops.waitFor(function () {
             return currentChatId() || null;
@@ -902,7 +1019,7 @@
           if (!text) rpcErr('BAD_REQUEST', 'text is required');
           await navigateToChat(chatId);
           await waitForIdle();
-          await applyModelChoice(args && args.model);
+          await applyOptions(args);
           var turnsBefore = await submitComposer(text);
           await waitForReply(turnsBefore);
           return {
