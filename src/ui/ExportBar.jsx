@@ -314,6 +314,8 @@ function ExportBarInner({ options }) {
   const [pendingJobId, setPendingJobId] = useState(null);
   const folderBtnRef = useRef(null);
   const lastIntentRef = useRef(0);
+  // Claude (and some hosts) can drop shiftKey by click time; latch on pointerdown.
+  const shiftHeldRef = useRef(false);
 
   const t = useMemo(() => createTranslator(localeCode), [localeCode]);
 
@@ -550,13 +552,16 @@ function ExportBarInner({ options }) {
 
     const selected = formats.slice();
     const pack = CE.resolvePack(selected.length, packMode, 0);
-    const shift = CE.wantsPathPicker(ev);
+    const shift = CE.wantsPathPicker(ev) || shiftHeldRef.current;
+    shiftHeldRef.current = false;
     const mode = shiftModeOf(getPlatformSettings());
     const saveAs = shift && mode === 'saveAs';
     const rebind = shift && mode !== 'saveAs';
 
     // showSaveFilePicker/showDirectoryPicker need transient user activation: call before any await.
+    // Shift+rebind used to defer via ce-regrant toast (no gesture) → picker never opens on Claude.
     let pickedPromise = Promise.resolve(null);
+    let deferRebind = rebind;
     if (saveAs) {
       const suggestedBase =
         (options.platform || 'chat') + '-' + CE.slugTitle(document.title || 'chat') + '-' + CE.dateStamp();
@@ -564,6 +569,39 @@ function ExportBarInner({ options }) {
         pickedPromise = CE.openPathPicker(selected, suggestedBase, pack);
       } catch (err) {
         pickedPromise = Promise.reject(err);
+      }
+    } else if (rebind) {
+      if (typeof window.showDirectoryPicker === 'function') {
+        try {
+          pickedPromise = window
+            .showDirectoryPicker({ mode: 'readwrite', id: 'chat-export', startIn: 'downloads' })
+            .then(function (handle) {
+              return new Promise(function (resolve) {
+                sendBridgeMsg(
+                  {
+                    type: 'ce-bridge',
+                    action: 'folderStore',
+                    handle: handle,
+                    jobId: pendingJobId || null,
+                    originTabId: null
+                  },
+                  function (res) {
+                    resolve({
+                      kind: 'dir',
+                      dir: handle,
+                      asZip: pack === 'zip',
+                      stored: !!(res && res.ok)
+                    });
+                  }
+                );
+              });
+            });
+          deferRebind = false;
+        } catch (err) {
+          pickedPromise = Promise.reject(err);
+        }
+      } else {
+        sendBridgeMsg({ type: 'ce-bridge', action: 'folderPick', mode: 'rebind' });
       }
     }
     setMenuOpen(false);
@@ -575,6 +613,10 @@ function ExportBarInner({ options }) {
         if (!payload || !payload.messages || !payload.messages.length) {
           CE.showToast(CE.toastText('toast.empty'));
           return;
+        }
+        if (picked && picked.stored) {
+          setPendingJobId(null);
+          refreshFolderStatus();
         }
         const settings = getPlatformSettings();
         return CE.exportConversation({
@@ -590,8 +632,8 @@ function ExportBarInner({ options }) {
           fileKey: payload.fileKey,
           formats: selected,
           pack: pack,
-          picked: picked,
-          rebind: rebind,
+          picked: picked && picked.kind ? picked : null,
+          rebind: deferRebind,
           exportSchemas: settings && settings.exportSchemas,
           source: payload.source,
           incomplete: payload.incomplete,
@@ -611,7 +653,7 @@ function ExportBarInner({ options }) {
           }
           return;
         }
-        if (res && res.ok && res.via === 'folder') refreshFolderStatus();
+        if (res && res.ok && (res.via === 'folder' || res.via === 'picker')) refreshFolderStatus();
         if (res && !res.ok) {
           console.warn('[chat-export] save failed', res);
           CE.showToast(CE.toastText('toast.failed'));
@@ -714,8 +756,14 @@ function ExportBarInner({ options }) {
         title={dlTitle()}
         onPointerEnter={(ev) => setSuperLook(CE.wantsPathPicker(ev))}
         onPointerMove={(ev) => setSuperLook(CE.wantsPathPicker(ev))}
-        onPointerDown={(ev) => setSuperLook(CE.wantsPathPicker(ev))}
-        onPointerLeave={() => setSuperLook(false)}
+        onPointerDown={(ev) => {
+          shiftHeldRef.current = !!ev.shiftKey;
+          setSuperLook(CE.wantsPathPicker(ev));
+        }}
+        onPointerLeave={() => {
+          shiftHeldRef.current = false;
+          setSuperLook(false);
+        }}
         onClick={runDownload}
       >
         <CdsPaint parts={cdsIcon} />

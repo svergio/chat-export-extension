@@ -4068,6 +4068,7 @@
     const [pendingJobId, setPendingJobId] = d2(null);
     const folderBtnRef = T2(null);
     const lastIntentRef = T2(0);
+    const shiftHeldRef = T2(false);
     const t3 = w2(() => createTranslator(localeCode), [localeCode]);
     function runtimeOk() {
       return typeof CE2.runtimeAlive === "function" ? CE2.runtimeAlive() : !!(typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.id);
@@ -4275,17 +4276,50 @@
       lastIntentRef.current = now;
       const selected = formats.slice();
       const pack = CE2.resolvePack(selected.length, packMode, 0);
-      const shift = CE2.wantsPathPicker(ev);
+      const shift = CE2.wantsPathPicker(ev) || shiftHeldRef.current;
+      shiftHeldRef.current = false;
       const mode = shiftModeOf(getPlatformSettings());
       const saveAs = shift && mode === "saveAs";
       const rebind = shift && mode !== "saveAs";
       let pickedPromise = Promise.resolve(null);
+      let deferRebind = rebind;
       if (saveAs) {
         const suggestedBase = (options.platform || "chat") + "-" + CE2.slugTitle(document.title || "chat") + "-" + CE2.dateStamp();
         try {
           pickedPromise = CE2.openPathPicker(selected, suggestedBase, pack);
         } catch (err) {
           pickedPromise = Promise.reject(err);
+        }
+      } else if (rebind) {
+        if (typeof window.showDirectoryPicker === "function") {
+          try {
+            pickedPromise = window.showDirectoryPicker({ mode: "readwrite", id: "chat-export", startIn: "downloads" }).then(function(handle) {
+              return new Promise(function(resolve) {
+                sendBridgeMsg(
+                  {
+                    type: "ce-bridge",
+                    action: "folderStore",
+                    handle,
+                    jobId: pendingJobId || null,
+                    originTabId: null
+                  },
+                  function(res) {
+                    resolve({
+                      kind: "dir",
+                      dir: handle,
+                      asZip: pack === "zip",
+                      stored: !!(res && res.ok)
+                    });
+                  }
+                );
+              });
+            });
+            deferRebind = false;
+          } catch (err) {
+            pickedPromise = Promise.reject(err);
+          }
+        } else {
+          sendBridgeMsg({ type: "ce-bridge", action: "folderPick", mode: "rebind" });
         }
       }
       setMenuOpen(false);
@@ -4296,6 +4330,10 @@
         if (!payload || !payload.messages || !payload.messages.length) {
           CE2.showToast(CE2.toastText("toast.empty"));
           return;
+        }
+        if (picked && picked.stored) {
+          setPendingJobId(null);
+          refreshFolderStatus();
         }
         const settings = getPlatformSettings();
         return CE2.exportConversation({
@@ -4311,8 +4349,8 @@
           fileKey: payload.fileKey,
           formats: selected,
           pack,
-          picked,
-          rebind,
+          picked: picked && picked.kind ? picked : null,
+          rebind: deferRebind,
           exportSchemas: settings && settings.exportSchemas,
           source: payload.source,
           incomplete: payload.incomplete,
@@ -4331,7 +4369,7 @@
           }
           return;
         }
-        if (res && res.ok && res.via === "folder") refreshFolderStatus();
+        if (res && res.ok && (res.via === "folder" || res.via === "picker")) refreshFolderStatus();
         if (res && !res.ok) {
           console.warn("[chat-export] save failed", res);
           CE2.showToast(CE2.toastText("toast.failed"));
@@ -4409,8 +4447,14 @@
           title: dlTitle(),
           onPointerEnter: (ev) => setSuperLook(CE2.wantsPathPicker(ev)),
           onPointerMove: (ev) => setSuperLook(CE2.wantsPathPicker(ev)),
-          onPointerDown: (ev) => setSuperLook(CE2.wantsPathPicker(ev)),
-          onPointerLeave: () => setSuperLook(false),
+          onPointerDown: (ev) => {
+            shiftHeldRef.current = !!ev.shiftKey;
+            setSuperLook(CE2.wantsPathPicker(ev));
+          },
+          onPointerLeave: () => {
+            shiftHeldRef.current = false;
+            setSuperLook(false);
+          },
           onClick: runDownload
         },
         /* @__PURE__ */ k(CdsPaint, { parts: cdsIcon }),
