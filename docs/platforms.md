@@ -41,7 +41,7 @@ Evidence: `docs/investigation/attachments/matrix-2026-12-07.md`.
 | Kimi (`kimi`) | Moonshot | `kimi.com/*`, `www.kimi.com/*` | Shipped. Канон — `kimi.com` / `www.kimi.com` (не `kimi.moonshot.cn`). |
 | Z.ai (`zai`) | Zhipu | `chat.z.ai/*` | Shipped. Full export + MCP. |
 | MiniMax (`minimax`) | MiniMax | `agent.minimax.io/*` | Shipped. Agent UI; не Hailuo / `chat.minimaxi.com`. |
-| JanitorAI (`janitorai`) | JanitorAI | `janitorai.com/*`, `www.janitorai.com/*` | Shipped bar + MCP (v2.2.0 / server 1.4.0). Start URL `https://janitorai.com/chats`. Projects N/A. |
+| JanitorAI (`janitorai`) | JanitorAI | `janitorai.com/*`, `www.janitorai.com/*` | Shipped bar + MCP (v2.3.0 / server 1.4.0). Start URL `https://janitorai.com/chats`. Projects N/A. |
 
 Grok = **два продукта**:
 1. Standalone — `grok.com`.
@@ -90,7 +90,7 @@ IDE-агенты (Cursor, Copilot in VS Code, Windsurf) — другой surface
 9. Kimi (`kimi.com`, `www.kimi.com`) — **shipped** (`content/kimi.js`) + MCP
 10. Z.ai (`chat.z.ai`) — **shipped** (`content/zai.js`) + MCP
 11. MiniMax (`agent.minimax.io`) — **shipped** (`content/minimax.js`) + MCP
-12. JanitorAI (`janitorai.com`) — **shipped** (`content/janitorai.js`) + MCP (v2.2.0)
+12. JanitorAI (`janitorai.com`) — **shipped** (`content/janitorai.js`) + MCP (v2.3.0)
 
 **P2 Next**
 13. Mistral Le Chat (мб)
@@ -106,7 +106,7 @@ IDE-агенты (Cursor, Copilot in VS Code, Windsurf) — другой surface
 - `manifest.json` → отдельный `matches` на каждый host; Grok X ≠ Grok.com.
 - Не матчить весь `x.com/*` — только `/i/grok*`.
 - SPA: re-inject bar после client navigation (`definePlatform` + `CE.observe`).
-- Character / Janitor — multi-character threads, role labels свои; JanitorAI MCP admitted (v2.2.0 / server 1.4.0).
+- Character / Janitor — multi-character threads, role labels свои; JanitorAI MCP admitted (v2.3.0 / server 1.4.0).
 
 ---
 
