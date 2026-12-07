@@ -19,7 +19,7 @@ function stubToastTimers(win) {
   const queued = [];
   const origSetTimeout = win.setTimeout.bind(win);
   win.setTimeout = function (fn, ms) {
-    if (ms === 2500 || ms === 200) {
+    if (ms === 2500 || ms === 200 || ms === 6000 || ms === 300) {
       const id = queued.length + 1;
       queued.push({ fn, ms });
       return id;
@@ -56,7 +56,8 @@ test('showToast renders a single top-right toast and auto-dismisses', async () =
 
   let toasts = doc.querySelectorAll('.chat-export-toast');
   assert.equal(toasts.length, 1);
-  assert.equal(toasts[0].textContent, text);
+  assert.equal(toasts[0].querySelector('.chat-export-toast-body').textContent, text);
+  assert.ok(toasts[0].querySelector('.chat-export-toast-close'));
   assert.equal(toasts[0].getAttribute('data-ce-scheme'), 'dark');
   assert.ok(toasts[0].classList.contains('is-visible'));
 
@@ -64,7 +65,7 @@ test('showToast renders a single top-right toast and auto-dismisses', async () =
   await win.happyDOM.waitUntilComplete();
   toasts = doc.querySelectorAll('.chat-export-toast');
   assert.equal(toasts.length, 1);
-  assert.equal(toasts[0].textContent, 'Replaced');
+  assert.equal(toasts[0].querySelector('.chat-export-toast-body').textContent, 'Replaced');
 
   CE.showToast('Timed out');
   await win.happyDOM.waitUntilComplete();
@@ -76,6 +77,36 @@ test('showToast renders a single top-right toast and auto-dismisses', async () =
   assert.ok(fade, 'fade timer missing');
   fade.fn();
   assert.equal(doc.querySelectorAll('.chat-export-toast').length, 0);
+});
+
+test('showToast actions copy path and close button dismisses', async () => {
+  const { win, CE } = loadChatExport('https://chatgpt.com/');
+  const doc = win.document;
+  installBar(doc, 'light');
+  const timeouts = stubToastTimers(win);
+  let clicked = false;
+  CE.showToast('Saved', {
+    actions: [
+      {
+        label: 'Copy path',
+        onClick() {
+          clicked = true;
+        }
+      }
+    ],
+    duration: 6000
+  });
+  await win.happyDOM.waitUntilComplete();
+  const toast = doc.querySelector('.chat-export-toast');
+  assert.ok(toast);
+  const action = toast.querySelector('.chat-export-toast-action');
+  assert.equal(action.textContent, 'Copy path');
+  action.click();
+  assert.equal(clicked, true);
+  toast.querySelector('.chat-export-toast-close').click();
+  await win.happyDOM.waitUntilComplete();
+  assert.ok(timeouts.some((t) => t.ms === 6000));
+  assert.ok(toast.classList.contains('is-hiding') || !doc.querySelector('.chat-export-toast'));
 });
 
 test('notifyExportOutcome uses saved and failed templates', async () => {
@@ -90,11 +121,11 @@ test('notifyExportOutcome uses saved and failed templates', async () => {
   CE.showToast(CE.toastText('toast.saved', { folder: 'Exports', name: 'chat.md' }));
   await win.happyDOM.waitUntilComplete();
   let toast = doc.querySelector('.chat-export-toast');
-  assert.equal(toast.textContent, 'Saved to «Exports»: chat.md');
+  assert.equal(toast.querySelector('.chat-export-toast-body').textContent, 'Saved to «Exports»: chat.md');
   assert.equal(toast.getAttribute('data-ce-scheme'), 'light');
 
   CE.showToast(CE.toastText('toast.failed'));
   await win.happyDOM.waitUntilComplete();
   toast = doc.querySelector('.chat-export-toast');
-  assert.equal(toast.textContent, 'Export failed');
+  assert.equal(toast.querySelector('.chat-export-toast-body').textContent, 'Export failed');
 });

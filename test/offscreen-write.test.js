@@ -21,6 +21,7 @@ function fakeDir(name, failOn) {
     },
     async getFileHandle(n, opts) {
       await tick();
+      if (String(n).includes('/')) throw new TypeError('Name contains slash');
       let e = entries.get(n);
       if (!e) {
         if (!(opts && opts.create)) throw named('NotFoundError');
@@ -47,6 +48,7 @@ function fakeDir(name, failOn) {
     },
     async getDirectoryHandle(n, opts) {
       await tick();
+      if (String(n).includes('/')) throw new TypeError('Name contains slash');
       let e = entries.get(n);
       if (!e) {
         if (!(opts && opts.create)) throw named('NotFoundError');
@@ -57,6 +59,7 @@ function fakeDir(name, failOn) {
       return e.dir;
     },
     async removeEntry(n) {
+      if (String(n).includes('/')) throw new TypeError('Name contains slash');
       if (!entries.has(n)) throw named('NotFoundError');
       entries.delete(n);
     }
@@ -128,4 +131,18 @@ test('successful folder pack returns every written file', async () => {
   assert.equal(res.ok, true);
   assert.equal(res.name, 'c');
   assert.deepEqual(res.files, ['c.md', 'c.json']);
+});
+
+test('folder pack writes nested attachments/ paths', async () => {
+  root = fakeDir('Exports');
+  const res = await write({
+    pack: 'folder',
+    subdir: 'with-files',
+    files: [file('chat.md', 'md'), file('attachments/note.txt', 'note')]
+  });
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.files, ['chat.md', 'attachments/note.txt']);
+  const sub = root.entries.get('with-files').dir;
+  assert.equal(sub.entries.get('chat.md').data, 'md');
+  assert.equal(sub.entries.get('attachments').dir.entries.get('note.txt').data, 'note');
 });

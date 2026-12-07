@@ -45,7 +45,7 @@ test('runDownload shows toast.empty when conversation has no messages', async ()
 
   const toast = doc.querySelector('.chat-export-toast');
   assert.ok(toast, 'empty toast missing');
-  assert.equal(toast.textContent, en['toast.empty']);
+  assert.equal(toast.querySelector('.chat-export-toast-body').textContent, en['toast.empty']);
 });
 
 test('runDownload shows toast.failed when getData throws', async () => {
@@ -70,5 +70,5 @@ test('runDownload shows toast.failed when getData throws', async () => {
 
   const toast = doc.querySelector('.chat-export-toast');
   assert.ok(toast, 'failed toast missing');
-  assert.equal(toast.textContent, en['toast.failed']);
+  assert.equal(toast.querySelector('.chat-export-toast-body').textContent, en['toast.failed']);
 });

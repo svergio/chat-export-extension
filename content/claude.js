@@ -368,50 +368,124 @@
     return orderedBranch(messages, leafUuid);
   }
 
-  async function fetchClaudeBinary(orgId, meta) {
-    var direct =
-      meta.preview_url ||
-      meta.file_url ||
-      meta.url ||
-      meta.download_url ||
-      meta.signed_url ||
-      meta.public_url;
-    if (direct) {
-      var resUrl = await fetch(direct, { credentials: 'include' });
-      if (resUrl.ok) {
-        return {
-          data: await resUrl.arrayBuffer(),
-          mime: resUrl.headers.get('content-type') || 'application/octet-stream'
-        };
-      }
-    }
-    var id = meta.file_uuid || meta.uuid || meta.id;
-    if (!id || !orgId) return null;
-    var paths = [
-      '/api/organizations/' + encodeURIComponent(orgId) + '/files/' + encodeURIComponent(id) + '/content',
-      '/api/organizations/' + encodeURIComponent(orgId) + '/files/' + encodeURIComponent(id) + '/download',
-      '/api/organizations/' + encodeURIComponent(orgId) + '/files/' + encodeURIComponent(id)
+  function claudeAssetUrl(meta) {
+    if (!meta || typeof meta !== 'object') return '';
+    var nested = [
+      meta.original_asset && meta.original_asset.url,
+      meta.document_asset && meta.document_asset.url,
+      meta.preview_asset && meta.preview_asset.url
     ];
+    var top = [
+      meta.preview_url,
+      meta.file_url,
+      meta.url,
+      meta.download_url,
+      meta.signed_url,
+      meta.public_url,
+      meta.thumbnail_url
+    ];
+    var i;
+    for (i = 0; i < nested.length; i++) {
+      if (nested[i]) return String(nested[i]);
+    }
+    for (i = 0; i < top.length; i++) {
+      if (top[i]) return String(top[i]);
+    }
+    return '';
+  }
+
+  async function fetchClaudeBinary(orgId, meta) {
+    var candidates = [];
+    var primary = claudeAssetUrl(meta);
+    if (primary) candidates.push(primary);
+    var id = meta.file_uuid || meta.uuid || meta.id;
+    if (id && orgId) {
+      candidates.push(
+        '/api/organizations/' + encodeURIComponent(orgId) + '/files/' + encodeURIComponent(id) + '/contents',
+        '/api/' + encodeURIComponent(orgId) + '/files/' + encodeURIComponent(id) + '/document_pdf',
+        '/api/' + encodeURIComponent(orgId) + '/files/' + encodeURIComponent(id) + '/preview',
+        '/api/organizations/' + encodeURIComponent(orgId) + '/files/' + encodeURIComponent(id) + '/content',
+        '/api/organizations/' + encodeURIComponent(orgId) + '/files/' + encodeURIComponent(id) + '/download'
+      );
+    }
+    var seen = {};
     var pi;
-    for (pi = 0; pi < paths.length; pi++) {
-      var res = await fetch(paths[pi], { credentials: 'include' });
-      if (res.ok) {
-        return {
-          data: await res.arrayBuffer(),
-          mime: res.headers.get('content-type') || 'application/octet-stream'
-        };
+    for (pi = 0; pi < candidates.length; pi++) {
+      var path = candidates[pi];
+      if (!path || seen[path]) continue;
+      seen[path] = 1;
+      try {
+        var res = await fetch(path, { credentials: 'include' });
+        if (!res.ok) continue;
+        var mime =
+          res.headers.get('content-type') ||
+          meta.media_type ||
+          (meta.file_kind === 'image' ? 'image/png' : 'application/octet-stream');
+        return { data: await res.arrayBuffer(), mime: mime };
+      } catch (e) {
+        void e;
       }
     }
     return null;
   }
 
-  async function collectClaudeAttachmentExportFiles(messages, leafUuid, branchMode, orgId) {
+  function basenamePath(p) {
+    var s = String(p || '').replace(/\\/g, '/');
+    var parts = s.split('/');
+    return parts[parts.length - 1] || 'file';
+  }
+
+  async function fetchClaudePresentFile(orgId, chatId, filePath) {
+    if (!orgId || !chatId || !filePath) return null;
+    var url =
+      '/api/organizations/' +
+      encodeURIComponent(orgId) +
+      '/conversations/' +
+      encodeURIComponent(chatId) +
+      '/wiggle/download-file?path=' +
+      encodeURIComponent(filePath);
+    try {
+      var res = await fetch(url, { credentials: 'include' });
+      if (!res.ok) return null;
+      return {
+        data: await res.arrayBuffer(),
+        mime: res.headers.get('content-type') || 'application/octet-stream'
+      };
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function collectPresentFileResources(messages) {
+    var out = [];
+    var i;
+    var j;
+    var k;
+    for (i = 0; i < (messages || []).length; i++) {
+      var msg = messages[i];
+      var content = (msg && msg.content) || [];
+      for (j = 0; j < content.length; j++) {
+        var block = content[j];
+        if (!block || block.name !== 'present_files' || block.type !== 'tool_result') continue;
+        var rows = Array.isArray(block.content) ? block.content : [];
+        for (k = 0; k < rows.length; k++) {
+          var row = rows[k];
+          if (!row || row.type !== 'local_resource' || !row.file_path) continue;
+          out.push(row);
+        }
+      }
+    }
+    return out;
+  }
+
+  async function collectClaudeAttachmentExportFiles(messages, leafUuid, branchMode, orgId, chatId) {
     var branch = attachmentMessagesForExport(messages, leafUuid, branchMode);
     var seenIds = {};
     var seenNames = {};
     var files = [];
     var warnings = [];
     var byDisplayName = {};
+    var attachmentsMeta = [];
     var i;
     var j;
     for (i = 0; i < branch.length; i++) {
@@ -433,14 +507,38 @@
             mime: mimeForClaudeAttachment(a.file_type, aname)
           });
           byDisplayName[displayName] = arel;
+          attachmentsMeta.push({
+            id: aid || null,
+            name: displayName,
+            mime: mimeForClaudeAttachment(a.file_type, aname),
+            kind: 'text',
+            status: 'text',
+            relPath: arel
+          });
           continue;
         }
         var binAtt = await fetchClaudeBinary(orgId, a);
         if (binAtt) {
           files.push({ filename: arel, data: binAtt.data, mime: binAtt.mime });
           byDisplayName[displayName] = arel;
+          attachmentsMeta.push({
+            id: aid || null,
+            name: displayName,
+            mime: binAtt.mime,
+            kind: 'document',
+            status: 'bytes',
+            relPath: arel
+          });
         } else if (aname) {
           warnings.push('attachment-bytes-unavailable:' + aname);
+          attachmentsMeta.push({
+            id: aid || null,
+            name: displayName,
+            mime: null,
+            kind: 'document',
+            status: 'name-only',
+            relPath: null
+          });
         }
       }
       var uploadFiles = [].concat((msg && msg.files_v2) || [], (msg && msg.files) || []);
@@ -453,15 +551,78 @@
         var fname = uniqueAttachmentFilename(fileLabel, seenNames);
         var frel = 'attachments/' + fname;
         var binFile = await fetchClaudeBinary(orgId, f);
+        var kind = f.file_kind === 'image' ? 'image' : 'document';
         if (binFile) {
           files.push({ filename: frel, data: binFile.data, mime: binFile.mime });
           byDisplayName[fileLabel] = frel;
+          attachmentsMeta.push({
+            id: fid || null,
+            name: fileLabel,
+            mime: binFile.mime,
+            kind: kind,
+            status: 'bytes',
+            relPath: frel
+          });
         } else if (fname) {
           warnings.push('file-bytes-unavailable:' + fname);
+          attachmentsMeta.push({
+            id: fid || null,
+            name: fileLabel,
+            mime: f.media_type || null,
+            kind: kind,
+            status: 'name-only',
+            relPath: null
+          });
         }
       }
     }
-    return { files: files, warnings: warnings, byDisplayName: byDisplayName };
+
+    // Assistant-generated analysis outputs (present_files → wiggle/download-file).
+    var presented = collectPresentFileResources(messages);
+    for (j = 0; j < presented.length; j++) {
+      var row = presented[j] || {};
+      var filePath = String(row.file_path || '').trim();
+      if (!filePath || seenIds[filePath]) continue;
+      seenIds[filePath] = 1;
+      var genLabel = String(row.name || basenamePath(filePath) || 'generated').trim() || 'generated';
+      var genName = uniqueAttachmentFilename(basenamePath(filePath) || genLabel, seenNames);
+      var genRel = 'attachments/' + genName;
+      var genBin = await fetchClaudePresentFile(orgId, chatId, filePath);
+      if (genBin) {
+        files.push({
+          filename: genRel,
+          data: genBin.data,
+          mime: row.mime_type || genBin.mime
+        });
+        byDisplayName[genLabel] = genRel;
+        byDisplayName[basenamePath(filePath)] = genRel;
+        attachmentsMeta.push({
+          id: filePath,
+          name: genLabel,
+          mime: row.mime_type || genBin.mime,
+          kind: String(row.mime_type || '').indexOf('image/') === 0 ? 'image' : 'generated',
+          status: 'bytes',
+          relPath: genRel
+        });
+      } else {
+        warnings.push('file-bytes-unavailable:' + genName);
+        attachmentsMeta.push({
+          id: filePath,
+          name: genLabel,
+          mime: row.mime_type || null,
+          kind: 'generated',
+          status: 'name-only',
+          relPath: null
+        });
+      }
+    }
+
+    return {
+      files: files,
+      warnings: warnings,
+      byDisplayName: byDisplayName,
+      attachments: attachmentsMeta
+    };
   }
 
   function buildSidecarIndex(side) {
@@ -510,12 +671,37 @@
     return out.join('\n\n');
   }
 
+  function presentFilesText(msg, sidecarIndex) {
+    var out = [];
+    var content = (msg && msg.content) || [];
+    var i;
+    var j;
+    for (i = 0; i < content.length; i++) {
+      var block = content[i];
+      if (!block || block.name !== 'present_files' || block.type !== 'tool_result') continue;
+      var rows = Array.isArray(block.content) ? block.content : [];
+      for (j = 0; j < rows.length; j++) {
+        var row = rows[j];
+        if (!row || row.type !== 'local_resource') continue;
+        var label = String(row.name || basenamePath(row.file_path) || 'file').trim() || 'file';
+        var base = basenamePath(row.file_path);
+        var rel =
+          (sidecarIndex && sidecarIndex.byDisplayName && (sidecarIndex.byDisplayName[label] || sidecarIndex.byDisplayName[base])) ||
+          '';
+        if (rel && sidecarIndex && sidecarIndex[rel]) out.push('[File: ' + label + '](' + rel + ')');
+        else out.push('[File: ' + label + ']');
+      }
+    }
+    return out.join('\n');
+  }
+
   function mapOneApiMessage(msg, modelName, sidecarIndex) {
     var sender = String(msg.sender || '').toLowerCase();
     if (sender !== 'human' && sender !== 'assistant') return null;
     var parts = messageParts(msg);
     var extra = attachmentsText(msg, sidecarIndex);
-    var text = [parts.text, extra].filter(Boolean).join('\n\n');
+    var presented = presentFilesText(msg, sidecarIndex);
+    var text = [parts.text, extra, presented].filter(Boolean).join('\n\n');
     if (!text) return null;
     var row = {
       role: sender === 'human' ? 'user' : 'assistant',
@@ -914,7 +1100,8 @@
       data.chat_messages || [],
       data.current_leaf_message_uuid,
       branch,
-      orgId
+      orgId,
+      chatId
     );
     var sidecarIndex = buildSidecarIndex(side);
     var msgs =
@@ -931,6 +1118,18 @@
             data.model,
             sidecarIndex
           );
+    if (side.attachments && side.attachments.length && msgs.length) {
+      // Attach generated/sidecar meta to the last assistant message that presented files,
+      // and keep a chat-level list on the payload via export path.
+      var lastAsst = null;
+      for (var mi = msgs.length - 1; mi >= 0; mi--) {
+        if (msgs[mi] && msgs[mi].role === 'assistant') {
+          lastAsst = msgs[mi];
+          break;
+        }
+      }
+      if (lastAsst) lastAsst.attachments = side.attachments.slice();
+    }
     var out = {
       title: data.name || currentTitle(),
       chatId: chatId,

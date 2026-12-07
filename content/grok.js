@@ -928,33 +928,70 @@
     return byId;
   }
 
-  function responseFiles(resp) {
-    var names = [];
-    var atts = [].concat(resp.fileAttachments || [], resp.imageAttachments || []);
+  function responseFileEntries(resp) {
+    var entries = [];
+    var seen = {};
+    function push(name, url, kind) {
+      var u = url ? String(url) : '';
+      var n = name ? String(name) : '';
+      var key = u || n;
+      if (!key || seen[key]) return;
+      seen[key] = 1;
+      entries.push({ name: n || u, url: u, kind: kind || 'generated' });
+    }
     var meta = resp.fileAttachmentAssetMetadata || [];
     var i;
     for (i = 0; i < meta.length; i++) {
       var m = meta[i] || {};
-      if (m.name || m.fileName) names.push(String(m.name || m.fileName));
+      push(m.name || m.fileName, m.url || m.assetUrl || m.downloadUrl || '', 'document');
     }
-    if (!names.length) {
-      for (i = 0; i < atts.length; i++) {
-        var a = atts[i];
-        if (a && typeof a === 'object' && (a.name || a.fileName)) names.push(String(a.name || a.fileName));
+    var atts = [].concat(resp.fileAttachments || [], resp.imageAttachments || []);
+    for (i = 0; i < atts.length; i++) {
+      var a = atts[i];
+      if (typeof a === 'string') push(a, /^https?:\/\//i.test(a) ? a : '', 'generated');
+      else if (a && typeof a === 'object') {
+        push(a.name || a.fileName, a.url || a.src || '', a.mimeType && String(a.mimeType).indexOf('image/') === 0 ? 'image' : 'document');
       }
     }
     var gen = resp.generatedImageUrls || [];
     for (i = 0; i < gen.length; i++) {
-      if (gen[i]) names.push(String(gen[i]));
+      if (gen[i]) push('', String(gen[i]), 'image');
     }
-    if (!names.length) {
-      for (i = 0; i < atts.length; i++) {
-        var raw = atts[i];
-        if (typeof raw === 'string' && raw) names.push(raw);
-        else if (raw && raw.url) names.push(String(raw.url));
+    return entries;
+  }
+
+  function responseFiles(resp) {
+    return responseFileEntries(resp).map(function (e) {
+      return e.url || e.name;
+    });
+  }
+
+  function basenameFromUrl(url) {
+    try {
+      var u = new URL(url, location.origin);
+      var base = u.pathname.split('/').pop() || 'image.jpg';
+      return base.split('?')[0] || 'image.jpg';
+    } catch (e) {
+      return 'image.jpg';
+    }
+  }
+
+  async function fetchGrokGeneratedBytes(url) {
+    if (!url || !/^https?:\/\//i.test(url)) return null;
+    try {
+      // assets.grok.com is public; omit credentials (investigation).
+      var res = await fetch(url, { credentials: 'omit' });
+      if (!res.ok) {
+        res = await fetch(url, { credentials: 'include' });
       }
+      if (!res.ok) return null;
+      return {
+        data: await res.arrayBuffer(),
+        mime: res.headers.get('content-type') || 'application/octet-stream'
+      };
+    } catch (e) {
+      return null;
     }
-    return names;
   }
 
   function responseStepsText(resp) {
@@ -1034,6 +1071,9 @@
     var ids = branch === 'all' ? allResponseBranchIds(nodes) : activeBranchIds(nodes, byId);
     var ordered = [];
     var missing = 0;
+    var exportFiles = [];
+    var exportWarnings = [];
+    var seenUrls = {};
     var j;
     for (j = 0; j < ids.length; j++) {
       var resp = byId[ids[j]];
@@ -1046,12 +1086,48 @@
       var text = String(resp.message || '').trim();
       var stepText = responseStepsText(resp);
       if (stepText) text = text ? stepText + '\n\n' + text : stepText;
-      var files = responseFiles(resp);
-      if (files.length) {
-        var fileLines = files.map(function (n) {
-          return /^https?:\/\//i.test(n) ? '[File](' + n + ')' : '[File: ' + n + ']';
-        }).join('\n');
-        text = text ? text + '\n\n' + fileLines : fileLines;
+      var fileEntries = responseFileEntries(resp);
+      var fileLines = [];
+      var msgAttachments = [];
+      var fi;
+      for (fi = 0; fi < fileEntries.length; fi++) {
+        var entry = fileEntries[fi];
+        var url = entry.url || '';
+        var label = entry.name || basenameFromUrl(url) || 'file';
+        if (url && /^https?:\/\//i.test(url) && !seenUrls[url]) {
+          seenUrls[url] = 1;
+          var bin = await fetchGrokGeneratedBytes(url);
+          var fname = basenameFromUrl(url);
+          var rel = 'attachments/' + fname;
+          if (bin) {
+            exportFiles.push({ filename: rel, data: bin.data, mime: bin.mime });
+            fileLines.push('[File: ' + label + '](' + rel + ')');
+            msgAttachments.push({
+              id: url,
+              name: label,
+              mime: bin.mime,
+              kind: entry.kind || 'generated',
+              status: 'bytes',
+              relPath: rel
+            });
+          } else {
+            exportWarnings.push('file-bytes-unavailable:' + fname);
+            fileLines.push('[File](' + url + ')');
+            msgAttachments.push({
+              id: url,
+              name: label,
+              mime: null,
+              kind: entry.kind || 'generated',
+              status: 'name-only',
+              relPath: null
+            });
+          }
+        } else if (label) {
+          fileLines.push(/^https?:\/\//i.test(label) ? '[File](' + label + ')' : '[File: ' + label + ']');
+        }
+      }
+      if (fileLines.length) {
+        text = text ? text + '\n\n' + fileLines.join('\n') : fileLines.join('\n');
       }
       if (!text) continue;
       var role = sender === 'human' || sender === 'user' ? 'user' : 'assistant';
@@ -1071,9 +1147,16 @@
         links: [],
         sources: sources
       };
+      if (msgAttachments.length) row.attachments = msgAttachments;
       ordered.push(row);
     }
-    return { messages: ordered, missing: missing, branch: branch };
+    return {
+      messages: ordered,
+      missing: missing,
+      branch: branch,
+      exportFiles: exportFiles,
+      warnings: exportWarnings
+    };
   }
 
   async function loadConversationMessages(chatId, branchMode) {
@@ -1346,7 +1429,14 @@
       var messages = stats.messages;
       if (!messages.length) return null;
       var out = { messages: messages, title: findTitle(), model: findModel() };
-      if (stats.missing) out.warnings = ['missing-responses:' + stats.missing];
+      var warns = [];
+      if (stats.missing) warns.push('missing-responses:' + stats.missing);
+      if (stats.warnings && stats.warnings.length) warns = warns.concat(stats.warnings);
+      if (warns.length) out.warnings = warns;
+      if (stats.exportFiles && stats.exportFiles.length) {
+        out.exportFiles = stats.exportFiles;
+        out.attachmentCount = stats.exportFiles.length;
+      }
       return apiFetch('/rest/app-chat/conversations/' + encodeURIComponent(chatId))
         .then(function (res) {
           if (!res.ok) return out;
@@ -1442,7 +1532,10 @@
           }
           var loaded = await loadConversationMessagesWithStats(chatId, branchMode);
           var u2 = findUserMeta();
-          return {
+          var warns = [];
+          if (loaded.missing) warns.push('missing-responses:' + loaded.missing);
+          if (loaded.warnings && loaded.warnings.length) warns = warns.concat(loaded.warnings);
+          var payload = {
             platform: 'grok',
             url: location.origin + '/c/' + chatId,
             title: findTitle(),
@@ -1453,8 +1546,13 @@
             userEmail: u2.userEmail,
             branch: loaded.branch || branchMode,
             messages: loaded.messages,
-            warnings: loaded.missing ? ['missing-responses:' + loaded.missing] : undefined
+            warnings: warns.length ? warns : undefined
           };
+          if (loaded.exportFiles && loaded.exportFiles.length) {
+            payload.exportFiles = loaded.exportFiles;
+            payload.attachmentCount = loaded.exportFiles.length;
+          }
+          return payload;
         } catch (err) {
           hostErr(err);
         }

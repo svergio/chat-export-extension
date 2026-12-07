@@ -2,7 +2,26 @@
 
 Цель: веб-чаты, на которых вешать export bar. Не весь Similarweb — только то, чем реально пользуются.
 
-Сейчас в расширении (v2.2.0+, **12** платформ): `chatgpt` + `grok` + `grok-x` + `copilot` + `claude` + `qwen` + `deepseek` + `perplexity` + `kimi` + `zai` + `minimax` + `janitorai`. MCP / protocol: **12** ids (включая `janitorai`).
+Сейчас в расширении (v2.3.0+, **12** платформ): `chatgpt` + `grok` + `grok-x` + `copilot` + `claude` + `qwen` + `deepseek` + `perplexity` + `kimi` + `zai` + `minimax` + `janitorai`. MCP / protocol: **12** ids (включая `janitorai`).
+
+### Attachments (assistant-generated downloadable files)
+
+| Platform | Export sidecars | Notes |
+|----------|-----------------|-------|
+| chatgpt | **bytes** | DALL·E / `sediment://file_*` → `/backend-api/files/{id}/download` |
+| grok | **bytes** | `generatedImageUrls` → `assets.grok.com/.../image.jpg` |
+| grok-x | **skip / gap** | Investigation: same CDN as grok via `load-responses`; **content/grok-x.js not wired yet** (GQL text-only export) |
+| claude | **bytes** | `files[]` assets + analysis `present_files` → `wiggle/download-file`; artifacts via frame |
+| qwen | **bytes** | `content_list` `image_gen` → `cdn.qwenlm.ai` |
+| zai | **skip / incomplete** | Sandbox `download/` exists; MCP export path not wired this release |
+| deepseek | **skip** | No assistant file-gen on Free |
+| copilot | **skip** | No assistant file-gen on Free |
+| perplexity | **skip** | Labs/Artifacts Pro / unprobed |
+| kimi | **skip** | Upload only in investigation |
+| minimax | **skip** | No generated-file probe |
+| janitorai | **skip** | Text/roleplay only |
+
+Evidence: `docs/investigation/attachments/matrix-2026-12-07.md`.
 
 ---
 
@@ -22,7 +41,7 @@
 | Kimi (`kimi`) | Moonshot | `kimi.com/*`, `www.kimi.com/*` | Shipped. Канон — `kimi.com` / `www.kimi.com` (не `kimi.moonshot.cn`). |
 | Z.ai (`zai`) | Zhipu | `chat.z.ai/*` | Shipped. Full export + MCP. |
 | MiniMax (`minimax`) | MiniMax | `agent.minimax.io/*` | Shipped. Agent UI; не Hailuo / `chat.minimaxi.com`. |
-| JanitorAI (`janitorai`) | JanitorAI | `janitorai.com/*`, `www.janitorai.com/*` | Shipped bar + MCP (v2.2.0 / server 1.3.0). Start URL `https://janitorai.com/chats`. Projects N/A. |
+| JanitorAI (`janitorai`) | JanitorAI | `janitorai.com/*`, `www.janitorai.com/*` | Shipped bar + MCP (v2.2.0 / server 1.4.0). Start URL `https://janitorai.com/chats`. Projects N/A. |
 
 Grok = **два продукта**:
 1. Standalone — `grok.com`.
@@ -87,7 +106,7 @@ IDE-агенты (Cursor, Copilot in VS Code, Windsurf) — другой surface
 - `manifest.json` → отдельный `matches` на каждый host; Grok X ≠ Grok.com.
 - Не матчить весь `x.com/*` — только `/i/grok*`.
 - SPA: re-inject bar после client navigation (`definePlatform` + `CE.observe`).
-- Character / Janitor — multi-character threads, role labels свои; JanitorAI MCP admitted (v2.2.0 / server 1.3.0).
+- Character / Janitor — multi-character threads, role labels свои; JanitorAI MCP admitted (v2.2.0 / server 1.4.0).
 
 ---
 

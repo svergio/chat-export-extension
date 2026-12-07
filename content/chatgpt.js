@@ -826,7 +826,13 @@
     return chat;
   }
 
-  function partsToText(parts) {
+  function sedimentFileId(pointer) {
+    var s = String(pointer || '');
+    var m = s.match(/sediment:\/\/(file_[A-Za-z0-9]+)/i) || s.match(/(file_[A-Za-z0-9]+)/i);
+    return m ? m[1] : '';
+  }
+
+  function partsToText(parts, sidecarIndex) {
     var out = [];
     var i;
     for (i = 0; i < (parts || []).length; i++) {
@@ -836,10 +842,107 @@
       } else if (p && typeof p.text === 'string' && p.text.trim()) {
         out.push(p.text);
       } else if (p && (p.content_type === 'image_asset_pointer' || p.asset_pointer)) {
-        out.push('[image]');
+        var fid = sedimentFileId(p.asset_pointer);
+        var rel =
+          (sidecarIndex && sidecarIndex.byId && fid && sidecarIndex.byId[fid]) ||
+          (sidecarIndex && sidecarIndex.byDisplayName && sidecarIndex.byDisplayName[fid]) ||
+          '';
+        if (rel) out.push('[File: ' + (p.metadata && p.metadata.dalle && p.metadata.dalle.serialization_title
+          ? 'image.png'
+          : fid || 'image.png') + '](' + rel + ')');
+        else out.push('[image]');
       }
     }
     return out.join('\n\n').trim();
+  }
+
+  async function fetchChatgptFileBytes(fileId) {
+    if (!fileId) return null;
+    try {
+      var metaRes = await apiFetch('/files/' + encodeURIComponent(fileId) + '/download');
+      if (!metaRes.ok) return null;
+      var meta = await metaRes.json();
+      var url = meta && meta.download_url;
+      if (!url) return null;
+      var binRes = await fetch(url, { credentials: 'include' });
+      if (!binRes.ok) return null;
+      return {
+        data: await binRes.arrayBuffer(),
+        mime: (meta && meta.mime_type) || binRes.headers.get('content-type') || 'application/octet-stream',
+        name: (meta && meta.file_name) || fileId + '.bin'
+      };
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async function collectChatgptGeneratedFiles(conv) {
+    var mapping = (conv && conv.mapping) || {};
+    var seen = {};
+    var items = [];
+    var id;
+    for (id in mapping) {
+      if (!Object.prototype.hasOwnProperty.call(mapping, id)) continue;
+      var node = mapping[id];
+      var m = node && node.message;
+      if (!m || !m.author || m.author.role !== 'assistant') continue;
+      var parts = (m.content && m.content.parts) || [];
+      var pi;
+      for (pi = 0; pi < parts.length; pi++) {
+        var p = parts[pi];
+        if (!p || !(p.content_type === 'image_asset_pointer' || p.asset_pointer)) continue;
+        var fid = sedimentFileId(p.asset_pointer);
+        if (!fid || seen[fid]) continue;
+        seen[fid] = 1;
+        items.push({
+          id: fid,
+          name:
+            (m.metadata && m.metadata.image_gen_title) ||
+            (p.metadata && p.metadata.dalle && p.metadata.dalle.serialization_title) ||
+            fid + '.png',
+          mime: p.mime_type || 'image/png',
+          kind: 'image'
+        });
+      }
+    }
+    var files = [];
+    var warnings = [];
+    var byDisplayName = {};
+    var byId = {};
+    var attachments = [];
+    var i;
+    for (i = 0; i < items.length; i++) {
+      var item = items[i];
+      var bin = await fetchChatgptFileBytes(item.id);
+      var safeName = String(item.name || item.id || 'image.png').replace(/[\\/]/g, '_');
+      if (!/\.[a-z0-9]+$/i.test(safeName)) safeName += '.png';
+      var rel = 'attachments/' + safeName;
+      if (bin) {
+        files.push({ filename: rel, data: bin.data, mime: bin.mime || item.mime });
+        byDisplayName[item.name] = rel;
+        byDisplayName[item.id] = rel;
+        byId[item.id] = rel;
+        attachments.push({
+          id: item.id,
+          name: item.name,
+          mime: bin.mime || item.mime,
+          kind: 'generated',
+          status: 'bytes',
+          relPath: rel
+        });
+      } else {
+        warnings.push('file-bytes-unavailable:' + safeName);
+        attachments.push({
+          id: item.id,
+          name: item.name,
+          mime: item.mime,
+          kind: 'generated',
+          status: 'name-only',
+          relPath: null
+        });
+      }
+    }
+    return { files: files, warnings: warnings, byDisplayName: byDisplayName, byId: byId, attachments: attachments };
   }
 
   function collectApiSources(meta) {
@@ -914,7 +1017,7 @@
     return out.join('\n\n');
   }
 
-  function contentToText(content, role, m) {
+  function contentToText(content, role, m, sidecarIndex) {
     var c = content || {};
     var type = String(c.content_type || '');
     if (type === 'thoughts') {
@@ -947,10 +1050,10 @@
       return 'Output:\n\n' + fence('', c.text);
     }
     if (role === 'tool') return '';
-    return partsToText(c.parts || []);
+    return partsToText(c.parts || [], sidecarIndex);
   }
 
-  function nodeToMessage(node) {
+  function nodeToMessage(node, sidecarIndex) {
     var m = node && node.message;
     if (!m || !m.author) return null;
     var role = m.author.role;
@@ -958,7 +1061,7 @@
     // Tool rows: only the code-interpreter output is user-visible.
     if (role === 'tool' && type === 'execution_output' && isPythonTurn(m)) role = 'assistant';
     else if (role !== 'user' && role !== 'assistant') return null;
-    var text = contentToText(m.content, m.author.role, m);
+    var text = contentToText(m.content, m.author.role, m, sidecarIndex);
     var meta = m.metadata || {};
     var extra = metadataExtras(meta);
     if (extra) text = text ? text + '\n\n' + extra : extra;
@@ -980,7 +1083,7 @@
   // Guard against a cyclic mapping only; real chats stay far below this.
   var MAX_CHAIN_NODES = 100000;
 
-  function mappingToMessages(conv, warnings) {
+  function mappingToMessages(conv, warnings, sidecarIndex) {
     var mapping = (conv && conv.mapping) || {};
     var cur = conv && conv.current_node;
     var chain = [];
@@ -998,7 +1101,7 @@
     var out = [];
     var i;
     for (i = 0; i < chain.length; i++) {
-      var msg = nodeToMessage(mapping[chain[i]]);
+      var msg = nodeToMessage(mapping[chain[i]], sidecarIndex);
       if (msg) out.push(msg);
     }
     return out;
@@ -1016,7 +1119,7 @@
     return kids;
   }
 
-  function mappingToMessagesAll(conv, warnings) {
+  function mappingToMessagesAll(conv, warnings, sidecarIndex) {
     var mapping = (conv && conv.mapping) || {};
     var kids = childrenInMapping(mapping);
     var out = [];
@@ -1024,7 +1127,7 @@
     function walk(nodeId, branchIdx) {
       if (!nodeId || !mapping[nodeId] || seen[nodeId]) return;
       seen[nodeId] = true;
-      var msg = nodeToMessage(mapping[nodeId]);
+      var msg = nodeToMessage(mapping[nodeId], sidecarIndex);
       if (msg) {
         if (branchIdx > 0) msg.text = '[branch ' + (branchIdx + 1) + ']\n\n' + msg.text;
         out.push(msg);
@@ -1034,10 +1137,10 @@
       for (c = 0; c < childs.length; c++) walk(childs[c], childs.length > 1 ? c : branchIdx);
     }
     var roots = kids[''] || [];
-    if (!roots.length && conv && conv.current_node) return mappingToMessages(conv, warnings);
+    if (!roots.length && conv && conv.current_node) return mappingToMessages(conv, warnings, sidecarIndex);
     var i;
     for (i = 0; i < roots.length; i++) walk(roots[i], roots.length > 1 ? i : 0);
-    if (!out.length) return mappingToMessages(conv, warnings);
+    if (!out.length) return mappingToMessages(conv, warnings, sidecarIndex);
     return out;
   }
 
@@ -1070,9 +1173,25 @@
     var meta = findUserMeta();
     var warnings = [];
     var branch = branchMode === 'all' ? 'all' : 'active';
+    var side = await collectChatgptGeneratedFiles(conv);
+    if (side.warnings && side.warnings.length) warnings = warnings.concat(side.warnings);
+    var sidecarIndex = {
+      byDisplayName: side.byDisplayName || {},
+      byId: side.byId || {}
+    };
     var messages =
-      branch === 'all' ? mappingToMessagesAll(conv, warnings) : mappingToMessages(conv, warnings);
-    return {
+      branch === 'all'
+        ? mappingToMessagesAll(conv, warnings, sidecarIndex)
+        : mappingToMessages(conv, warnings, sidecarIndex);
+    if (side.attachments && side.attachments.length) {
+      for (var mi = messages.length - 1; mi >= 0; mi--) {
+        if (messages[mi] && messages[mi].role === 'assistant') {
+          messages[mi].attachments = side.attachments.slice();
+          break;
+        }
+      }
+    }
+    var out = {
       warnings: warnings,
       title: conv.title || findTitle(),
       chatId: chatId,
@@ -1083,6 +1202,11 @@
       branch: branch,
       messages: messages
     };
+    if (side.files && side.files.length) {
+      out.exportFiles = side.files;
+      out.attachmentCount = side.files.length;
+    }
+    return out;
   }
 
   async function exportDataFromApi() {

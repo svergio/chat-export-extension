@@ -104,6 +104,27 @@ function normalizePayload(platform, raw) {
   if (p.source != null && p.source !== '') out.source = p.source;
   if (Array.isArray(p.exportFiles) && p.exportFiles.length) out.exportFiles = p.exportFiles;
   if (typeof p.attachmentCount === 'number') out.attachmentCount = p.attachmentCount;
+  // Preserve per-message attachment metadata for MCP (bytes stay in exportFiles).
+  if (Array.isArray(out.messages)) {
+    out.messages = out.messages.map(function (m) {
+      if (!m || typeof m !== 'object') return m;
+      if (!Array.isArray(m.attachments) || !m.attachments.length) return m;
+      return Object.assign({}, m, {
+        attachments: m.attachments.map(function (a) {
+          if (!a || typeof a !== 'object') return a;
+          return {
+            id: a.id == null ? null : String(a.id),
+            name: String(a.name || 'file'),
+            mime: a.mime == null ? null : String(a.mime),
+            size: typeof a.size === 'number' ? a.size : null,
+            kind: a.kind || 'generated',
+            status: a.status || 'name-only',
+            relPath: a.relPath == null ? null : String(a.relPath)
+          };
+        })
+      });
+    });
+  }
   return out;
 }
 

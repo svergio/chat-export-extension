@@ -1224,6 +1224,10 @@
   var toastFadeTimer = null;
   var toastEl = null;
   var toastTranslator = null;
+  var toastPaused = false;
+  var toastHideMs = 2500;
+  var activeExportAbort = null;
+  var pendingDownloadIds = [];
 
   function setToastTranslator(fn) {
     toastTranslator = typeof fn === 'function' ? fn : null;
@@ -1250,11 +1254,21 @@
     return prefersDarkScheme() ? 'dark' : 'light';
   }
 
-  function dismissToast() {
+  function clearToastHideTimer() {
     if (toastHideTimer) {
       clearTimeout(toastHideTimer);
       toastHideTimer = null;
     }
+  }
+
+  function scheduleToastHide(ms) {
+    clearToastHideTimer();
+    if (toastPaused) return;
+    toastHideTimer = setTimeout(dismissToast, ms == null ? toastHideMs : ms);
+  }
+
+  function dismissToast() {
+    clearToastHideTimer();
     if (!toastEl) return;
     toastEl.classList.remove('is-visible');
     toastEl.classList.add('is-hiding');
@@ -1264,7 +1278,76 @@
       if (el.parentNode) el.parentNode.removeChild(el);
       if (toastEl === el) toastEl = null;
       toastFadeTimer = null;
+      toastPaused = false;
     }, 200);
+  }
+
+  function copyText(text) {
+    var value = String(text || '');
+    if (!value) return Promise.resolve(false);
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      return navigator.clipboard.writeText(value).then(
+        function () {
+          return true;
+        },
+        function () {
+          return false;
+        }
+      );
+    }
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = value;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = document.execCommand('copy');
+      ta.remove();
+      return Promise.resolve(!!ok);
+    } catch (e) {
+      return Promise.resolve(false);
+    }
+  }
+
+  function showDownloadInFolder(downloadId) {
+    if (!downloadId || !runtimeAlive() || !chrome.runtime.sendMessage) return;
+    try {
+      chrome.runtime.sendMessage({ type: 'chat-export-show-download', id: downloadId }, function () {
+        void chrome.runtime.lastError;
+      });
+    } catch (e) {
+      void e;
+    }
+  }
+
+  function cancelPendingDownloads() {
+    if (!pendingDownloadIds.length) return;
+    var ids = pendingDownloadIds.slice();
+    pendingDownloadIds = [];
+    if (!runtimeAlive() || !chrome.runtime.sendMessage) return;
+    ids.forEach(function (id) {
+      try {
+        chrome.runtime.sendMessage({ type: 'chat-export-cancel-download', id: id }, function () {
+          void chrome.runtime.lastError;
+        });
+      } catch (e) {
+        void e;
+      }
+    });
+  }
+
+  function abortActiveExport() {
+    if (activeExportAbort) {
+      try {
+        activeExportAbort.abort();
+      } catch (e) {
+        void e;
+      }
+      activeExportAbort = null;
+    }
+    cancelPendingDownloads();
   }
 
   // A pending "this export may be incomplete" note: appended to the next
@@ -1312,30 +1395,116 @@
     return w.text;
   }
 
-  function showToast(text) {
-    if (!text || typeof document === 'undefined') return;
+  function showToast(text, opts) {
+    opts = opts || {};
+    if ((!text && !opts.sticky) || typeof document === 'undefined') return;
     var warn = takeExportWarning();
-    if (warn) text = text + ' — ' + warn;
-    if (toastHideTimer) {
-      clearTimeout(toastHideTimer);
-      toastHideTimer = null;
-    }
+    if (warn && text) text = text + ' — ' + warn;
+    clearToastHideTimer();
     if (toastFadeTimer) {
       clearTimeout(toastFadeTimer);
       toastFadeTimer = null;
     }
     if (toastEl && toastEl.parentNode) toastEl.parentNode.removeChild(toastEl);
+    toastPaused = false;
     toastEl = document.createElement('div');
     toastEl.className = 'chat-export-toast';
+    if (opts.actions && opts.actions.length) toastEl.classList.add('chat-export-toast--actions');
+    if (opts.sticky) toastEl.classList.add('chat-export-toast--sticky');
     toastEl.setAttribute('data-ce-scheme', toastSchemeFromBar());
-    toastEl.textContent = text;
     toastEl.setAttribute('role', 'status');
     toastEl.setAttribute('aria-live', 'polite');
-    toastEl.addEventListener('click', function (ev) {
+
+    var body = document.createElement('div');
+    body.className = 'chat-export-toast-body';
+    body.textContent = text || '';
+    toastEl.appendChild(body);
+
+    var actionsRow = document.createElement('div');
+    actionsRow.className = 'chat-export-toast-actions';
+    var hasActions = Array.isArray(opts.actions) && opts.actions.length;
+    if (hasActions) {
+      opts.actions.forEach(function (action) {
+        if (!action || !action.label) return;
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'chat-export-toast-action';
+        btn.textContent = action.label;
+        btn.addEventListener('click', function (ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          try {
+            if (typeof action.onClick === 'function') action.onClick();
+          } catch (e) {
+            void e;
+          }
+        });
+        actionsRow.appendChild(btn);
+      });
+    }
+
+    var closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'chat-export-toast-close';
+    closeBtn.setAttribute('aria-label', 'Close');
+    closeBtn.textContent = '\u00d7';
+    closeBtn.addEventListener('click', function (ev) {
       ev.preventDefault();
       ev.stopPropagation();
+      if (opts.onCancel) {
+        try {
+          opts.onCancel();
+        } catch (e) {
+          void e;
+        }
+      }
       dismissToast();
     });
+    actionsRow.appendChild(closeBtn);
+    toastEl.appendChild(actionsRow);
+
+    if (!hasActions && !opts.sticky) {
+      body.style.cursor = 'pointer';
+      body.addEventListener('click', function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        dismissToast();
+      });
+    }
+
+    toastEl.addEventListener('mouseenter', function () {
+      toastPaused = true;
+      clearToastHideTimer();
+    });
+    toastEl.addEventListener('mouseleave', function () {
+      toastPaused = false;
+      if (!opts.sticky) scheduleToastHide(toastHideMs);
+    });
+
+    var swipeX0 = null;
+    toastEl.addEventListener('pointerdown', function (ev) {
+      if (ev.button != null && ev.button !== 0) return;
+      swipeX0 = ev.clientX;
+    });
+    toastEl.addEventListener('pointerup', function (ev) {
+      if (swipeX0 == null) return;
+      var dx = ev.clientX - swipeX0;
+      swipeX0 = null;
+      if (dx <= -80) {
+        if (opts.onCancel) {
+          try {
+            opts.onCancel();
+          } catch (e) {
+            void e;
+          }
+        }
+        dismissToast();
+      }
+    });
+    toastEl.addEventListener('pointercancel', function () {
+      swipeX0 = null;
+    });
+
     var host = document.getElementById('chat-export-toast-host');
     if (!host) {
       host = document.createElement('div');
@@ -1347,7 +1516,8 @@
     requestAnimationFrame(function () {
       if (toastEl) toastEl.classList.add('is-visible');
     });
-    toastHideTimer = setTimeout(dismissToast, 2500);
+    toastHideMs = opts.sticky ? 0 : hasActions || opts.duration ? opts.duration || 6000 : 2500;
+    if (!opts.sticky) scheduleToastHide(toastHideMs);
   }
 
   function exportDisplayName(job, res) {
@@ -1356,69 +1526,127 @@
     return String(job.files[0].name || 'chat').split('/').pop();
   }
 
+  function relativeExportPath(res, job) {
+    var folder = res && res.folder ? String(res.folder) : '';
+    var name = exportDisplayName(job, res);
+    if (folder && name) return folder + '/' + name;
+    return name || folder || '';
+  }
+
+  function countUnavailableWarnings(opts) {
+    var w = (opts && opts.warnings) || [];
+    var n = 0;
+    for (var i = 0; i < w.length; i++) {
+      var s = String(w[i] || '');
+      if (s.indexOf('file-bytes-unavailable') === 0 || s.indexOf('attachment-bytes-unavailable') === 0) n++;
+    }
+    return n;
+  }
+
   function notifyExportOutcome(res, job) {
     if (res && res.pending) return;
     if (!res || !res.ok) {
       showToast(toastText('toast.failed'));
       return;
     }
-    if (res.via === 'folder' && res.folder != null && res.name) {
-      showToast(toastText('toast.saved', { folder: res.folder, name: res.name }));
-      return;
+    var actions = [];
+    var pathHint = relativeExportPath(res, job);
+    if (res.via === 'downloads' && res.downloadId) {
+      actions.push({
+        label: toastText('toast.showInFolder'),
+        onClick: function () {
+          showDownloadInFolder(res.downloadId);
+        }
+      });
+    } else if ((res.via === 'folder' || res.via === 'picker') && pathHint) {
+      actions.push({
+        label: toastText('toast.copyPath'),
+        onClick: function () {
+          copyText(pathHint).then(function (ok) {
+            if (ok) showToast(toastText('toast.pathCopied', { path: pathHint }), { duration: 2500 });
+          });
+        }
+      });
     }
-    var name = exportDisplayName(job, res);
-    showToast(toastText('toast.downloaded', { name: name }));
+    var text;
+    if ((res.via === 'folder' || res.via === 'picker') && res.folder != null && res.name) {
+      text = toastText('toast.saved', { folder: res.folder, name: res.name });
+    } else {
+      text = toastText('toast.downloaded', { name: exportDisplayName(job, res) });
+    }
+    if (res.skipped && res.skipped > 0) {
+      text = text + ' — ' + toastText('toast.filesUnavailable', { count: String(res.skipped) });
+    }
+    showToast(text, { actions: actions, duration: actions.length ? 6000 : 2500 });
   }
 
   function downloadBlob(filename, data, mime, opts) {
     opts = opts || {};
     var toastOnSuccess = !!opts.toast;
     var toastKey = opts.toastKey || 'toast.downloaded';
-    function toastDownloaded() {
+    function toastDownloaded(downloadId) {
       if (!toastOnSuccess) return;
       var name = String(filename || 'chat').split('/').pop();
-      showToast(toastText(toastKey, { name: name }));
+      var actions = downloadId
+        ? [
+            {
+              label: toastText('toast.showInFolder'),
+              onClick: function () {
+                showDownloadInFolder(downloadId);
+              }
+            }
+          ]
+        : [];
+      showToast(toastText(toastKey, { name: name }), {
+        actions: actions,
+        duration: actions.length ? 6000 : 2500
+      });
     }
     var send = function (u8) {
       if (!u8 || !u8.length) {
         fallbackAnchorDownload(filename, data, mime);
-        toastDownloaded();
-        return;
+        toastDownloaded(null);
+        return Promise.resolve({ ok: true, via: 'downloads' });
       }
       if (!runtimeAlive() || !chrome.runtime.sendMessage) {
         fallbackAnchorDownload(filename, u8, mime);
-        toastDownloaded();
-        return;
+        toastDownloaded(null);
+        return Promise.resolve({ ok: true, via: 'downloads' });
       }
-      try {
-        chrome.runtime.sendMessage(
-          {
-            type: 'chat-export-download',
-            filename: String(filename || 'chat').replace(/\\/g, '/').replace(/^\/+/, ''),
-            mime: mime || 'application/octet-stream',
-            b64: bytesToBase64(u8)
-          },
-          function (res) {
-            if (chrome.runtime.lastError || !res || !res.ok) {
-              fallbackAnchorDownload(filename, u8, mime);
-              toastDownloaded();
-              return;
+      return new Promise(function (resolve) {
+        try {
+          chrome.runtime.sendMessage(
+            {
+              type: 'chat-export-download',
+              filename: String(filename || 'chat').replace(/\\/g, '/').replace(/^\/+/, ''),
+              mime: mime || 'application/octet-stream',
+              b64: bytesToBase64(u8)
+            },
+            function (res) {
+              if (chrome.runtime.lastError || !res || !res.ok) {
+                fallbackAnchorDownload(filename, u8, mime);
+                toastDownloaded(null);
+                resolve({ ok: true, via: 'downloads' });
+                return;
+              }
+              if (res.id) pendingDownloadIds.push(res.id);
+              toastDownloaded(res.id || null);
+              resolve({ ok: true, via: 'downloads', downloadId: res.id || null });
             }
-            toastDownloaded();
-          }
-        );
-      } catch (e) {
-        fallbackAnchorDownload(filename, u8, mime);
-        toastDownloaded();
-      }
+          );
+        } catch (e) {
+          fallbackAnchorDownload(filename, u8, mime);
+          toastDownloaded(null);
+          resolve({ ok: true, via: 'downloads' });
+        }
+      });
     };
     if (typeof Blob !== 'undefined' && data instanceof Blob) {
-      data.arrayBuffer().then(function (ab) {
-        send(new Uint8Array(ab));
+      return data.arrayBuffer().then(function (ab) {
+        return send(new Uint8Array(ab));
       });
-      return;
     }
-    send(toUint8(data));
+    return send(toUint8(data));
   }
 
   function toBytesAsync(data) {
@@ -1585,6 +1813,49 @@
     });
   }
 
+  function sanitizePathSegment(name, fallback) {
+    var s = String(name || '')
+      .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
+      .replace(/^[\s.]+|[\s.]+$/g, '');
+    return s || fallback || 'file';
+  }
+
+  function splitRelPath(relPath) {
+    var parts = String(relPath || '')
+      .replace(/\\/g, '/')
+      .split('/')
+      .map(function (p) {
+        return p.trim();
+      })
+      .filter(function (p) {
+        return p && p !== '.' && p !== '..';
+      });
+    if (!parts.length) return { dirs: [], file: 'file' };
+    var file = sanitizePathSegment(parts[parts.length - 1], 'file');
+    var dirs = [];
+    for (var i = 0; i < parts.length - 1; i++) {
+      dirs.push(sanitizePathSegment(parts[i], 'dir'));
+    }
+    return { dirs: dirs, file: file };
+  }
+
+  function ensureDirPath(rootHandle, dirs) {
+    var chain = Promise.resolve(rootHandle);
+    for (var i = 0; i < dirs.length; i++) {
+      (function (seg) {
+        chain = chain.then(function (dir) {
+          return dir.getDirectoryHandle(seg, { create: true });
+        });
+      })(dirs[i]);
+    }
+    return chain;
+  }
+
+  function removeQuietly(dirHandle, name, recursive) {
+    if (!dirHandle || !name || typeof dirHandle.removeEntry !== 'function') return Promise.resolve();
+    return dirHandle.removeEntry(name, recursive ? { recursive: true } : undefined).catch(function () {});
+  }
+
   function entryExists(dirHandle, name, kind) {
     var get = kind === 'dir' ? dirHandle.getDirectoryHandle(name) : dirHandle.getFileHandle(name);
     return get.then(
@@ -1607,26 +1878,52 @@
     return attempt(0);
   }
 
-  function writeToDirectory(dirHandle, filename, data, mime) {
-    return uniqueEntryName(dirHandle, filename, 'file').then(function (name) {
-      return dirHandle.getFileHandle(name, { create: true }).then(function (handle) {
-        return writeFileHandle(handle, data, mime);
+  function writeToDirectory(dirHandle, filename, data, mime, signal) {
+    if (signal && signal.aborted) return Promise.reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+    var parts = splitRelPath(filename);
+    return ensureDirPath(dirHandle, parts.dirs).then(function (parent) {
+      return uniqueEntryName(parent, parts.file, 'file').then(function (name) {
+        return parent.getFileHandle(name, { create: true }).then(function (handle) {
+          return writeFileHandle(handle, data, mime).then(function () {
+            return parts.dirs.concat([name]).join('/');
+          });
+        });
       });
     });
   }
 
-  function writeToSubdirectory(parentDir, folderName, files) {
-    return uniqueEntryName(parentDir, folderName, 'dir').then(function (name) {
-      return parentDir.getDirectoryHandle(name, { create: true });
-    }).then(function (sub) {
-      var chain = Promise.resolve();
-      files.forEach(function (f) {
-        chain = chain.then(function () {
-          return writeToDirectory(sub, f.filename, f.data, f.mime);
+  function writeToSubdirectory(parentDir, folderName, files, signal) {
+    var createdName = null;
+    return uniqueEntryName(parentDir, sanitizePathSegment(folderName, 'chat'), 'dir')
+      .then(function (name) {
+        createdName = name;
+        return parentDir.getDirectoryHandle(name, { create: true });
+      })
+      .then(function (sub) {
+        var written = [];
+        var chain = Promise.resolve();
+        files.forEach(function (f) {
+          chain = chain.then(function () {
+            if (signal && signal.aborted) {
+              return Promise.reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+            }
+            return writeToDirectory(sub, f.filename, f.data, f.mime, signal).then(function (rel) {
+              written.push(rel);
+            });
+          });
         });
+        return chain.then(function () {
+          return { name: createdName, files: written };
+        });
+      })
+      .catch(function (err) {
+        if (createdName) {
+          return removeQuietly(parentDir, createdName, true).then(function () {
+            throw err;
+          });
+        }
+        throw err;
       });
-      return chain;
-    });
   }
 
   function resolvePack(formatCount, packMode, attachmentCount) {
@@ -1723,6 +2020,148 @@
       count++;
     }
     return { files: out, attachmentCount: count };
+  }
+
+  var ATTACHMENT_MAX_FILE_BYTES = 25 * 1024 * 1024;
+  var ATTACHMENT_MAX_TOTAL_BYTES = 100 * 1024 * 1024;
+
+  function uniqueAttachmentFilename(displayName, seenNames) {
+    var base = sanitizePathSegment(displayName, 'attachment');
+    var candidate = base;
+    var n = 1;
+    while (seenNames[candidate]) {
+      var dot = base.lastIndexOf('.');
+      if (dot > 0) candidate = base.slice(0, dot) + ' (' + n + ')' + base.slice(dot);
+      else candidate = base + ' (' + n + ')';
+      n++;
+    }
+    seenNames[candidate] = 1;
+    return candidate;
+  }
+
+  function byteLengthOf(data) {
+    if (data == null) return 0;
+    if (typeof Blob !== 'undefined' && data instanceof Blob) return data.size || 0;
+    if (data instanceof ArrayBuffer) return data.byteLength;
+    if (typeof ArrayBuffer !== 'undefined' && ArrayBuffer.isView && ArrayBuffer.isView(data)) return data.byteLength;
+    if (typeof data === 'string') {
+      try {
+        return new TextEncoder().encode(data).length;
+      } catch (e) {
+        return data.length;
+      }
+    }
+    return 0;
+  }
+
+  // items: [{ id?, name, mime?, text?, url?, meta? }]
+  // fetchBytes(item) -> Promise<{ data, mime }|null>
+  function collectAttachmentSidecars(items, fetchBytes, opts) {
+    opts = opts || {};
+    var signal = opts.signal || null;
+    var maxFile = opts.maxFileBytes || ATTACHMENT_MAX_FILE_BYTES;
+    var maxTotal = opts.maxTotalBytes || ATTACHMENT_MAX_TOTAL_BYTES;
+    var list = Array.isArray(items) ? items : [];
+    var seenIds = {};
+    var seenNames = {};
+    var files = [];
+    var warnings = [];
+    var meta = [];
+    var byDisplayName = {};
+    var total = 0;
+    var i = 0;
+
+    function next() {
+      if (i >= list.length) {
+        return Promise.resolve({
+          files: files,
+          warnings: warnings,
+          byDisplayName: byDisplayName,
+          attachments: meta
+        });
+      }
+      if (signal && signal.aborted) {
+        return Promise.reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+      }
+      var item = list[i++] || {};
+      var id = String(item.id || item.uuid || '').trim();
+      if (id && seenIds[id]) return next();
+      if (id) seenIds[id] = 1;
+      var displayName = String(item.name || item.file_name || 'attachment').trim() || 'attachment';
+      var aname = uniqueAttachmentFilename(displayName, seenNames);
+      var arel = 'attachments/' + aname;
+      var kind = item.kind || 'document';
+      var pushMeta = function (status, size) {
+        meta.push({
+          id: id || null,
+          name: displayName,
+          mime: item.mime || null,
+          size: size || null,
+          kind: kind,
+          status: status,
+          relPath: status === 'bytes' || status === 'text' ? arel : null
+        });
+      };
+
+      if (typeof item.text === 'string' && item.text.trim()) {
+        var textBytes = byteLengthOf(item.text);
+        if (textBytes > maxFile || total + textBytes > maxTotal) {
+          warnings.push('attachment-bytes-unavailable:' + aname);
+          pushMeta('name-only', null);
+          return next();
+        }
+        total += textBytes;
+        files.push({
+          filename: arel,
+          data: item.text,
+          mime: item.mime || 'text/plain;charset=utf-8'
+        });
+        byDisplayName[displayName] = arel;
+        pushMeta('text', textBytes);
+        return next();
+      }
+
+      var fetchFn = typeof fetchBytes === 'function' ? fetchBytes : null;
+      if (!fetchFn) {
+        warnings.push('file-bytes-unavailable:' + aname);
+        pushMeta('name-only', null);
+        return next();
+      }
+      return Promise.resolve()
+        .then(function () {
+          return fetchFn(item);
+        })
+        .then(function (bin) {
+          if (!bin || bin.data == null) {
+            warnings.push('file-bytes-unavailable:' + aname);
+            pushMeta('name-only', null);
+            return next();
+          }
+          var size = byteLengthOf(bin.data);
+          if (size > maxFile || total + size > maxTotal) {
+            warnings.push('file-bytes-unavailable:' + aname);
+            pushMeta('name-only', size);
+            return next();
+          }
+          total += size;
+          files.push({
+            filename: arel,
+            data: bin.data,
+            mime: bin.mime || item.mime || 'application/octet-stream'
+          });
+          byDisplayName[displayName] = arel;
+          pushMeta('bytes', size);
+          return next();
+        })
+        .catch(function (err) {
+          if (err && err.name === 'AbortError') throw err;
+          warnings.push('file-bytes-unavailable:' + aname);
+          pushMeta('name-only', null);
+          return next();
+        });
+    }
+
+    return next();
   }
 
   function openPathPicker(formats, suggestedBase, packMode, attachmentCount) {
@@ -1842,65 +2281,156 @@
 
   function exportConversation(opts) {
     var formats = normalizeFormats(opts.formats);
+    var skipped = countUnavailableWarnings(opts);
     setExportWarning(
       [exportWarningText(opts), exportNoteText(opts)]
         .filter(Boolean)
         .join('; ')
     );
-    return buildExportBundle(opts).then(function (bundle) {
-      var attachN = bundle.attachmentCount || exportAttachmentCount(opts);
-      var pack = resolvePack(formats.length, opts.pack, attachN);
-      var base = bundle.base;
-      var files = bundle.files;
-      if (!files.length) {
-        notifyExportOutcome({ ok: false });
-        return { ok: false, reason: 'empty' };
-      }
-      if (opts.picked) return writePicked(opts.picked, pack, base, files);
-      return saveDefault(pack, base, files, !!opts.rebind);
-    });
+    var controller =
+      opts && opts.signal
+        ? null
+        : typeof AbortController === 'function'
+          ? new AbortController()
+          : null;
+    var signal = (opts && opts.signal) || (controller && controller.signal) || null;
+    if (controller) activeExportAbort = controller;
+    var savingTimer = null;
+    var showSaving = function () {
+      if (!controller) return;
+      savingTimer = setTimeout(function () {
+        showToast(toastText('toast.saving'), {
+          sticky: true,
+          onCancel: function () {
+            abortActiveExport();
+          }
+        });
+      }, 300);
+    };
+    showSaving();
+    var finish = function (res) {
+      if (savingTimer) clearTimeout(savingTimer);
+      if (activeExportAbort === controller) activeExportAbort = null;
+      if (res && res.ok && skipped > 0) res.skipped = skipped;
+      return res;
+    };
+    return buildExportBundle(opts)
+      .then(function (bundle) {
+        if (signal && signal.aborted) {
+          throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+        }
+        var attachN = bundle.attachmentCount || exportAttachmentCount(opts);
+        var pack = resolvePack(formats.length, opts.pack, attachN);
+        var base = bundle.base;
+        var files = bundle.files;
+        if (!files.length) {
+          notifyExportOutcome({ ok: false });
+          return { ok: false, reason: 'empty' };
+        }
+        if (opts.picked) return writePicked(opts.picked, pack, base, files, signal);
+        return saveDefault(pack, base, files, !!opts.rebind, signal);
+      })
+      .then(finish, function (err) {
+        if (savingTimer) clearTimeout(savingTimer);
+        if (activeExportAbort === controller) activeExportAbort = null;
+        if (err && err.name === 'AbortError') {
+          showToast(toastText('toast.cancelled'), { duration: 2500 });
+          return { ok: false, reason: 'aborted' };
+        }
+        throw err;
+      });
   }
 
-  function writePicked(picked, pack, base, files) {
+  function writePicked(picked, pack, base, files, signal) {
     var wantZip = pack === 'zip' || picked.asZip || (picked.handles && picked.handles.zip);
     var pickedName = wantZip ? base + '.zip' : files.length === 1 ? files[0].filename : base;
-    var done = function () {
-      notifyExportOutcome({ ok: true, via: 'picker', name: pickedName });
-      return { ok: true, via: 'picker' };
+    var folderLabel = picked.dir && picked.dir.name ? String(picked.dir.name) : null;
+    var done = function (extra) {
+      var res = Object.assign(
+        { ok: true, via: 'picker', name: pickedName, folder: folderLabel },
+        extra || {}
+      );
+      notifyExportOutcome(res, { files: files });
+      return res;
+    };
+    var fallbackOnError = function (err) {
+      if (err && err.name === 'AbortError') throw err;
+      console.warn(
+        '[chat-export] picker write failed, falling back to Downloads:',
+        (err && err.name) || 'Error',
+        (err && err.message) || err
+      );
+      return saveDefault(pack, base, files, false);
     };
     if (picked.kind === 'dir' && picked.dir) {
       if (wantZip && pack !== 'folder') {
-        return writeToDirectory(picked.dir, base + '.zip', zipStore(files), BLOB_MIME.zip).then(done);
+        return writeToDirectory(picked.dir, base + '.zip', zipStore(files), BLOB_MIME.zip, signal)
+          .then(function (rel) {
+            return done({ name: rel || pickedName, files: [rel || pickedName] });
+          })
+          .catch(fallbackOnError);
       }
-      if (pack === 'folder') return writeToSubdirectory(picked.dir, base, files).then(done);
+      if (pack === 'folder') {
+        return writeToSubdirectory(picked.dir, base, files, signal)
+          .then(function (info) {
+            return done({
+              name: (info && info.name) || base,
+              folder: folderLabel,
+              files: (info && info.files) || []
+            });
+          })
+          .catch(fallbackOnError);
+      }
+      var writtenFlat = [];
       var dirChain = Promise.resolve();
       files.forEach(function (f) {
         dirChain = dirChain.then(function () {
-          return writeToDirectory(picked.dir, f.filename, f.data, f.mime);
+          if (signal && signal.aborted) {
+            return Promise.reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+          }
+          return writeToDirectory(picked.dir, f.filename, f.data, f.mime, signal).then(function (rel) {
+            writtenFlat.push(rel);
+          });
         });
       });
-      return dirChain.then(done);
+      return dirChain
+        .then(function () {
+          return done({ name: writtenFlat[0] || pickedName, files: writtenFlat });
+        })
+        .catch(fallbackOnError);
     }
     if (picked.kind === 'files' && picked.handles) {
       if (picked.handles.zip) {
-        return writeFileHandle(picked.handles.zip, zipStore(files), BLOB_MIME.zip).then(done);
+        return writeFileHandle(picked.handles.zip, zipStore(files), BLOB_MIME.zip)
+          .then(function () {
+            return done({ name: pickedName });
+          })
+          .catch(fallbackOnError);
       }
       var fileChain = Promise.resolve();
       files.forEach(function (f) {
         var handle = picked.handles[f.ext];
         if (!handle) return;
         fileChain = fileChain.then(function () {
+          if (signal && signal.aborted) {
+            return Promise.reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+          }
           return writeFileHandle(handle, f.data, f.mime);
         });
       });
-      return fileChain.then(done);
+      return fileChain.then(function () {
+        return done({});
+      }).catch(fallbackOnError);
     }
     return saveDefault(pack, base, files, false);
   }
 
   var NOT_FOLDER_REASONS = { 'too-large': true, error: true, permission: true, 'no-folder': true };
 
-  function saveDefault(pack, base, files, rebind) {
+  function saveDefault(pack, base, files, rebind, signal) {
+    if (signal && signal.aborted) {
+      return Promise.reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+    }
     var job;
     if (pack === 'zip') {
       job = { pack: 'zip', subdir: null, files: [{ name: base + '.zip', mime: BLOB_MIME.zip, data: zipStore(files) }] };
@@ -1913,6 +2443,9 @@
     }
     job.rebind = rebind;
     return saveViaExtension(job).then(function (res) {
+      if (signal && signal.aborted) {
+        throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+      }
       if (res && res.pending) return res;
       if (res && res.ok) {
         notifyExportOutcome(res, job);
@@ -1934,15 +2467,32 @@
       // The folder path was available but this export did not go there (too
       // big, write error, lost permission): say so instead of a plain "Downloaded".
       var notFolder = !queueFull && NOT_FOLDER_REASONS[reason] === true;
-      job.files.forEach(function (f, i) {
-        setTimeout(function () {
-          downloadBlob(prefix + f.name, f.data, f.mime, {
-            toast: !queueFull && i === 0,
-            toastKey: notFolder ? 'toast.downloadedNotFolder' : null
-          });
-        }, i * 250);
+      var downloads = job.files.map(function (f, i) {
+        return new Promise(function (resolve) {
+          setTimeout(function () {
+            if (signal && signal.aborted) {
+              resolve({ ok: false, reason: 'aborted' });
+              return;
+            }
+            downloadBlob(prefix + f.name, f.data, f.mime, {
+              toast: !queueFull && i === 0,
+              toastKey: notFolder ? 'toast.downloadedNotFolder' : 'toast.downloaded'
+            }).then(resolve, function () {
+              resolve({ ok: true, via: 'downloads' });
+            });
+          }, i * 250);
+        });
       });
-      return { ok: true, via: 'downloads', reason: res && res.reason };
+      return Promise.all(downloads).then(function (parts) {
+        var first = parts && parts[0];
+        return {
+          ok: true,
+          via: 'downloads',
+          reason: res && res.reason,
+          downloadId: first && first.downloadId,
+          name: job.files[0] && job.files[0].name
+        };
+      });
     });
   }
 
@@ -2489,6 +3039,12 @@
     setToastTranslator: setToastTranslator,
     toastText: toastText,
     notifyExportOutcome: notifyExportOutcome,
+    abortActiveExport: abortActiveExport,
+    splitRelPath: splitRelPath,
+    sanitizePathSegment: sanitizePathSegment,
+    writeToDirectory: writeToDirectory,
+    writeToSubdirectory: writeToSubdirectory,
+    collectAttachmentSidecars: collectAttachmentSidecars,
     zipStore: zipStore,
     downloadSvg: downloadSvg,
     chevronSvg: chevronSvg,

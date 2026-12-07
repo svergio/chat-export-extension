@@ -2075,6 +2075,32 @@
       );
       return true;
     }
+    if (msg.type === "chat-export-show-download") {
+      var showId = Number(msg.id);
+      if (!showId) {
+        sendResponse({ ok: false, error: "bad id" });
+        return;
+      }
+      try {
+        chrome.downloads.show(showId);
+        sendResponse({ ok: true });
+      } catch (e) {
+        sendResponse({ ok: false, error: String(e && e.message || e) });
+      }
+      return;
+    }
+    if (msg.type === "chat-export-cancel-download") {
+      var cancelId = Number(msg.id);
+      if (!cancelId) {
+        sendResponse({ ok: false, error: "bad id" });
+        return;
+      }
+      chrome.downloads.cancel(cancelId, function() {
+        var err = chrome.runtime.lastError;
+        sendResponse({ ok: !err, error: err ? err.message : null });
+      });
+      return true;
+    }
     if (msg.type !== "ce-bridge") return;
     var action = msg.action;
     if (action === "getState") {

@@ -150,7 +150,102 @@
     return 'qwen';
   }
 
-  function assistantTextFromMsg(m) {
+  function qwenGeneratedImageUrls(m) {
+    var urls = [];
+    var seen = {};
+    var cl = m && m.content_list;
+    if (!Array.isArray(cl)) return urls;
+    var i;
+    var j;
+    for (i = 0; i < cl.length; i++) {
+      var row = cl[i];
+      if (!row) continue;
+      var phase = String(row.phase || '').toLowerCase();
+      if (phase !== 'image_gen') continue;
+      var infos =
+        (row.extra && row.extra.tool_result && row.extra.tool_result.resource_infos) || [];
+      for (j = 0; j < infos.length; j++) {
+        var img = infos[j] && infos[j].image;
+        if (img && !seen[img]) {
+          seen[img] = 1;
+          urls.push(String(img));
+        }
+      }
+      var contentUrl = String(row.content || '').trim();
+      if (/^https?:\/\//i.test(contentUrl) && !seen[contentUrl]) {
+        seen[contentUrl] = 1;
+        urls.push(contentUrl);
+      }
+    }
+    return urls;
+  }
+
+  async function fetchQwenImageBytes(url) {
+    if (!url) return null;
+    try {
+      var res = await fetch(url, { credentials: 'omit' });
+      if (!res.ok) res = await fetch(url, { credentials: 'include' });
+      if (!res.ok) return null;
+      return {
+        data: await res.arrayBuffer(),
+        mime: res.headers.get('content-type') || 'image/png'
+      };
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async function collectQwenGeneratedFiles(messages) {
+    var files = [];
+    var warnings = [];
+    var byUrl = {};
+    var attachments = [];
+    var seen = {};
+    var i;
+    var u;
+    for (i = 0; i < (messages || []).length; i++) {
+      var urls = qwenGeneratedImageUrls(messages[i]);
+      for (u = 0; u < urls.length; u++) {
+        var url = urls[u];
+        if (seen[url]) continue;
+        seen[url] = 1;
+        var name = 'qwen-image-' + (files.length + 1) + '.png';
+        try {
+          var pathPart = new URL(url).pathname.split('/').pop() || name;
+          if (/\.(png|jpe?g|webp|gif)$/i.test(pathPart.split('?')[0])) name = pathPart.split('?')[0];
+        } catch (e) {
+          void e;
+        }
+        var rel = 'attachments/' + name;
+        var bin = await fetchQwenImageBytes(url);
+        if (bin) {
+          files.push({ filename: rel, data: bin.data, mime: bin.mime });
+          byUrl[url] = rel;
+          attachments.push({
+            id: url,
+            name: name,
+            mime: bin.mime,
+            kind: 'generated',
+            status: 'bytes',
+            relPath: rel
+          });
+        } else {
+          warnings.push('file-bytes-unavailable:' + name);
+          attachments.push({
+            id: url,
+            name: name,
+            mime: 'image/png',
+            kind: 'generated',
+            status: 'name-only',
+            relPath: null
+          });
+        }
+      }
+    }
+    return { files: files, warnings: warnings, byUrl: byUrl, attachments: attachments };
+  }
+
+  function assistantTextFromMsg(m, sidecarByUrl) {
     var thinking = String(m.reasoning_content || '').trim();
     var parts = [];
     var cl = m.content_list;
@@ -161,11 +256,20 @@
         if (!row) continue;
         var phase = String(row.phase || '').toLowerCase();
         var chunk = String(row.content || '').trim();
-        if (!chunk) continue;
         if (phase === 'thinking' || phase === 'reasoning') {
-          thinking = (thinking + '\n' + chunk).trim();
+          if (chunk) thinking = (thinking + '\n' + chunk).trim();
           continue;
         }
+        if (phase === 'image_gen') {
+          var urls = qwenGeneratedImageUrls({ content_list: [row] });
+          var ui;
+          for (ui = 0; ui < urls.length; ui++) {
+            var rel = sidecarByUrl && sidecarByUrl[urls[ui]];
+            parts.push(rel ? '[File: image](' + rel + ')' : '[File](' + urls[ui] + ')');
+          }
+          continue;
+        }
+        if (!chunk) continue;
         parts.push(chunk);
       }
     }
@@ -232,7 +336,7 @@
     return orderedBranchFromMap(messagesMap, '');
   }
 
-  function mapApiMessages(messages, fallbackModel) {
+  function mapApiMessages(messages, fallbackModel, sidecarByUrl) {
     var out = [];
     var i;
     for (i = 0; i < (messages || []).length; i++) {
@@ -252,7 +356,7 @@
         });
         continue;
       }
-      var parsed = assistantTextFromMsg(m);
+      var parsed = assistantTextFromMsg(m, sidecarByUrl);
       if (!parsed.text && !parsed.thinkingChars) continue;
       var item = {
         role: 'assistant',
@@ -765,19 +869,35 @@
       rows = branch === 'all' ? merged : orderedBranchMessages(merged, leaf);
     }
     var user = sessionUser();
-    return {
-      platform: 'qwen',
-      url: chatUrl(chatId),
-      title: title || '',
-      chatId: chatId,
-      model: model || findModel(),
-      userName: user.userName || '',
-      userHandle: user.userHandle || '',
-      userEmail: user.userEmail || '',
-      branch: branch,
-      messages: mapApiMessages(rows, model),
-      source: 'api'
-    };
+    return collectQwenGeneratedFiles(rows).then(function (side) {
+      var out = {
+        platform: 'qwen',
+        url: chatUrl(chatId),
+        title: title || '',
+        chatId: chatId,
+        model: model || findModel(),
+        userName: user.userName || '',
+        userHandle: user.userHandle || '',
+        userEmail: user.userEmail || '',
+        branch: branch,
+        messages: mapApiMessages(rows, model, side.byUrl || {}),
+        source: 'api'
+      };
+      if (side.files && side.files.length) {
+        out.exportFiles = side.files;
+        out.attachmentCount = side.files.length;
+      }
+      if (side.warnings && side.warnings.length) out.warnings = side.warnings;
+      if (side.attachments && side.attachments.length) {
+        for (var mi = out.messages.length - 1; mi >= 0; mi--) {
+          if (out.messages[mi] && out.messages[mi].role === 'assistant') {
+            out.messages[mi].attachments = side.attachments.slice();
+            break;
+          }
+        }
+      }
+      return out;
+    });
   }
 
   function exportDataFromApi() {
