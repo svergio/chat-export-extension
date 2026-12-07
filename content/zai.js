@@ -280,6 +280,161 @@
     return picked.label || want;
   }
 
+  function clearCapCache() {
+    capsCache = { key: '', data: null };
+  }
+
+  function findFileInput() {
+    return document.querySelector('input[type="file"]');
+  }
+
+  function attachMeta() {
+    var input = findFileInput();
+    return {
+      supported: !!(input || findMoreButton()),
+      multiple: !!(input && input.multiple),
+      accept: input && input.getAttribute('accept') ? String(input.getAttribute('accept')).split(',') : []
+    };
+  }
+
+  async function openModelMenu() {
+    var btn = findModelButton();
+    if (!btn) return null;
+    if (!Ops.openMenu) rpcErr('OPTION_NOT_FOUND', 'model menu helpers unavailable');
+    try {
+      return await Ops.openMenu(btn, { timeoutMs: 6000, retries: 1, message: 'Z.ai model menu did not open' });
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async function applyEffortChoice(wanted) {
+    var want = String(wanted || '').trim();
+    if (!want) return;
+    var menu = await openModelMenu();
+    if (!menu) rpcErr('OPTION_NOT_FOUND', 'effort: ' + want);
+    var wantId = Ops.normalizeId ? Ops.normalizeId(want) : want.toLowerCase();
+    var slider = menu.querySelector('input[type="range"], [role="slider"]');
+    if (slider && (wantId === 'max' || wantId === 'high' || wantId === 'effort')) {
+      try {
+        slider.value = slider.max || '1';
+        slider.dispatchEvent(new Event('input', { bubbles: true }));
+        slider.dispatchEvent(new Event('change', { bubbles: true }));
+      } catch (eSlider) {}
+      Ops.closeMenu(document);
+      clearCapCache();
+      return;
+    }
+    var picked = Ops.pickMenuItem
+      ? Ops.pickMenuItem(menu, function (it) {
+          var lid = Ops.normalizeId ? Ops.normalizeId(it.label) : String(it.label || '').toLowerCase();
+          return lid === wantId || /effort|усили|low|medium|high|max/i.test(lid);
+        })
+      : null;
+    Ops.closeMenu(document);
+    if (!picked) rpcErr('OPTION_NOT_FOUND', 'effort: ' + want);
+    clearCapCache();
+  }
+
+  async function applyModeChoice(wanted) {
+    var want = String(wanted || '').trim();
+    if (!want) return;
+    var wantId = Ops.normalizeId ? Ops.normalizeId(want) : want.toLowerCase();
+    var nodes = document.querySelectorAll('button, [role="tab"], a');
+    var i;
+    for (i = 0; i < nodes.length; i++) {
+      if (!visible(nodes[i])) continue;
+      var blob = labelOf(nodes[i]);
+      if (!Ops.matchOption && !/^(chat|agent)$/i.test(blob)) continue;
+      var matched = Ops.matchOption
+        ? Ops.matchOption(
+            [
+              { id: 'chat', label: 'Chat' },
+              { id: 'agent', label: 'Agent' }
+            ],
+            want
+          )
+        : null;
+      if (matched && new RegExp('^' + matched.label + '$', 'i').test(blob)) {
+        Ops.clickEl(nodes[i]);
+        clearCapCache();
+        return;
+      }
+      if (/^chat$/i.test(blob) && wantId === 'chat') {
+        Ops.clickEl(nodes[i]);
+        clearCapCache();
+        return;
+      }
+      if (/^agent$/i.test(blob) && wantId === 'agent') {
+        Ops.clickEl(nodes[i]);
+        clearCapCache();
+        return;
+      }
+    }
+    rpcErr('OPTION_NOT_FOUND', 'mode: ' + want);
+  }
+
+  async function applyWireFiles(files) {
+    var list = Array.isArray(files) ? files : [];
+    if (!list.length) return;
+    var input = findFileInput();
+    if (!input) {
+      var more = findMoreButton();
+      if (!more) rpcErr('ATTACH_UNSUPPORTED', 'attach control missing');
+      Ops.clickEl(more);
+      await Ops.sleep(350);
+      var picked = null;
+      if (Ops.pickMenuItem) {
+        var menu = document.querySelector('[role="menu"]');
+        if (menu) {
+          picked = Ops.pickMenuItem(menu, /local files|локальн|cloud|облак|file/i);
+          if (picked) await Ops.sleep(250);
+        }
+        Ops.closeMenu(document);
+      }
+      input = findFileInput();
+    }
+    if (!input) rpcErr('ATTACH_UNSUPPORTED', 'file input not found');
+    var n = Ops.setFileInputFiles(input, list);
+    var names = list
+      .map(function (f) {
+        return f && f.name;
+      })
+      .filter(Boolean);
+    if (Ops.waitAttachChips) {
+      await Ops.waitAttachChips(document, n, {
+        timeoutMs: 120000,
+        names: names,
+        fileInput: input,
+        allowSpinner: true,
+        message: 'ATTACH_TIMEOUT'
+      });
+    } else {
+      await Ops.sleep(800);
+    }
+    clearCapCache();
+  }
+
+  async function applyOptions(args) {
+    args = args || {};
+    if (args.model != null && String(args.model).trim()) await applyModelChoice(args.model);
+    if (args.mode != null && String(args.mode).trim()) {
+      var modeId = Ops.normalizeId ? Ops.normalizeId(args.mode) : String(args.mode).toLowerCase();
+      if (modeId === 'chat' || modeId === 'agent') await applyModeChoice(args.mode);
+      else await applyEffortChoice(args.mode);
+    }
+    if (args.toggles && args.toggles.length) {
+      var t;
+      for (t = 0; t < args.toggles.length; t++) {
+        var slug = Ops.normalizeId ? Ops.normalizeId(args.toggles[t]) : String(args.toggles[t]);
+        if (slug === 'effort' || slug === 'reasoning' || slug === 'thinking') await applyEffortChoice(args.toggles[t]);
+        else rpcErr('OPTION_NOT_FOUND', 'toggle: ' + args.toggles[t]);
+      }
+    }
+    if (args.files && args.files.length) await applyWireFiles(args.files);
+    return {};
+  }
+
   function sessionUser() {
     return { userName: '', userHandle: '', userEmail: '' };
   }
@@ -1026,14 +1181,18 @@
         kind: 'model'
       });
     }
+    var toggles = [];
+    if (findModelButton()) {
+      toggles.push({ id: 'effort', label: 'Effort', kind: 'toggle' });
+    }
     return {
       platform: 'zai',
       projectsSupported: false,
       models: models,
       modes: modes,
-      toggles: [],
+      toggles: toggles,
       tools: [],
-      attach: { supported: true, multiple: true, accept: [] },
+      attach: attachMeta(),
       current: {
         model: model ? (Ops.normalizeId ? Ops.normalizeId(model) : model) : undefined,
         mode: currentMode || undefined,
@@ -1153,7 +1312,7 @@
           if (!chatId) rpcErr('BAD_REQUEST', 'chatId required');
           if (!text) rpcErr('BAD_REQUEST', 'text is required');
           await navigateToChat(chatId);
-          await applyModelChoice(args && args.model);
+          await applyOptions(args);
           await waitForIdle();
           var before = turnCount();
           var input = findComposerInput();
@@ -1194,7 +1353,7 @@
           var text = String((args && args.text) || '').trim();
           if (!text) rpcErr('BAD_REQUEST', 'text is required');
           await ensureNewChat();
-          await applyModelChoice(args && args.model);
+          await applyOptions(args);
           await waitForIdle();
           var tap = tapNewChatFetch();
           try {
