@@ -102,6 +102,8 @@ function normalizePayload(platform, raw) {
   if (p.notes != null) out.notes = p.notes;
   if (p.fileKey != null && p.fileKey !== '') out.fileKey = p.fileKey;
   if (p.source != null && p.source !== '') out.source = p.source;
+  if (Array.isArray(p.exportFiles) && p.exportFiles.length) out.exportFiles = p.exportFiles;
+  if (typeof p.attachmentCount === 'number') out.attachmentCount = p.attachmentCount;
   return out;
 }
 
@@ -125,7 +127,9 @@ function exportChat(CE, entry, args, ctx) {
       Object.assign({}, payload, {
         formats: formats,
         exportSchemas: exportSchemas,
-        schema: schema || undefined
+        schema: schema || undefined,
+        exportFiles: payload.exportFiles,
+        attachmentCount: payload.attachmentCount
       })
     ).then(function (bundle) {
       return { files: bundle.files.map(toProtocolFile), payload: payload };

@@ -551,7 +551,6 @@ function ExportBarInner({ options }) {
     lastIntentRef.current = now;
 
     const selected = formats.slice();
-    const pack = CE.resolvePack(selected.length, packMode, 0);
     const shift = CE.wantsPathPicker(ev) || shiftHeldRef.current;
     shiftHeldRef.current = false;
     const mode = shiftModeOf(getPlatformSettings());
@@ -566,7 +565,7 @@ function ExportBarInner({ options }) {
       const suggestedBase =
         (options.platform || 'chat') + '-' + CE.slugTitle(document.title || 'chat') + '-' + CE.dateStamp();
       try {
-        pickedPromise = CE.openPathPicker(selected, suggestedBase, pack);
+        pickedPromise = CE.openPathPicker(selected, suggestedBase, packMode, 0);
       } catch (err) {
         pickedPromise = Promise.reject(err);
       }
@@ -589,7 +588,7 @@ function ExportBarInner({ options }) {
                     resolve({
                       kind: 'dir',
                       dir: handle,
-                      asZip: pack === 'zip',
+                      asZip: packMode === 'zip',
                       stored: !!(res && res.ok)
                     });
                   }
@@ -631,7 +630,9 @@ function ExportBarInner({ options }) {
           context: payload.context,
           fileKey: payload.fileKey,
           formats: selected,
-          pack: pack,
+          pack: packMode,
+          exportFiles: payload.exportFiles,
+          attachmentCount: payload.attachmentCount,
           picked: picked && picked.kind ? picked : null,
           rebind: deferRebind,
           exportSchemas: settings && settings.exportSchemas,

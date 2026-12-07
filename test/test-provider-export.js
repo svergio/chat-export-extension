@@ -92,7 +92,11 @@ test('claude: attachments (pasted text) and file names are exported; other branc
   });
   const d = await spec.exportData();
   assert.equal(d.messages.length, 120);
-  assert.match(d.messages[0].text, /^q0\n\n\[Attachment: paste\.txt\]\n\n```\nPASTED-LONG-TEXT\n```$/);
+  assert.match(d.messages[0].text, /^q0\n\n\[Attachment: paste\.txt\]\(attachments\/paste\.txt\)$/);
+  assert.equal(d.attachmentCount, 1);
+  assert.equal(d.exportFiles.length, 1);
+  assert.equal(d.exportFiles[0].filename, 'attachments/paste.txt');
+  assert.equal(d.exportFiles[0].data, 'PASTED-LONG-TEXT');
   assert.match(d.messages[2].text, /\[File: img\.png\]/);
   assert.ok(!texts(d).includes('OTHER-BRANCH'));
 });

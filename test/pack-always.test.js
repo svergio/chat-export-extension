@@ -101,6 +101,35 @@ test('single format with Folder saves one file in the folder root', async () => 
   assert.match(sent.files[0].name, /\.md$/);
 });
 
+test('single format with Folder and attachment sidecars uses a subfolder', async () => {
+  const { win, CE } = loadChatExport();
+  let sent = null;
+  win.chrome = {
+    runtime: {
+      id: 'test',
+      lastError: undefined,
+      sendMessage(msg, cb) {
+        sent = msg;
+        cb({ ok: true, via: 'folder', name: 'x' });
+      }
+    }
+  };
+  const res = await CE.exportConversation({
+    platform: 'claude',
+    title: 'Attach',
+    messages: [{ role: 'user', text: 'hi' }],
+    formats: ['md'],
+    pack: 'folder',
+    attachmentCount: 1,
+    exportFiles: [{ filename: 'attachments/paste.txt', data: 'PASTED', mime: 'text/plain;charset=utf-8' }]
+  });
+  assert.equal(res.ok, true);
+  assert.equal(sent.pack, 'folder');
+  assert.ok(sent.subdir);
+  assert.equal(sent.files.length, 2);
+  assert.ok(sent.files.some((f) => f.name === 'attachments/paste.txt'));
+});
+
 test('multiple formats with Folder save into a subfolder', async () => {
   const { sent } = await captureSave(['md', 'json'], 'folder');
   assert.equal(sent.pack, 'folder');

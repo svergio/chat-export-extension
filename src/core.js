@@ -1698,13 +1698,48 @@
     }
   }
 
-  function openPathPicker(formats, suggestedBase, pack) {
+  function exportAttachmentCount(opts) {
+    if (opts && typeof opts.attachmentCount === 'number' && opts.attachmentCount > 0) {
+      return opts.attachmentCount;
+    }
+    if (opts && Array.isArray(opts.exportFiles) && opts.exportFiles.length) return opts.exportFiles.length;
+    return 0;
+  }
+
+  function mergeExportSidecarFiles(formatFiles, opts) {
+    var out = formatFiles.slice();
+    var raw = opts && opts.exportFiles;
+    var count = 0;
+    if (!Array.isArray(raw)) return { files: out, attachmentCount: 0 };
+    for (var i = 0; i < raw.length; i++) {
+      var f = raw[i];
+      if (!f || f.data == null || !f.filename) continue;
+      out.push({
+        ext: 'attachment',
+        filename: String(f.filename).replace(/\\/g, '/'),
+        data: f.data,
+        mime: f.mime || 'application/octet-stream'
+      });
+      count++;
+    }
+    return { files: out, attachmentCount: count };
+  }
+
+  function openPathPicker(formats, suggestedBase, packMode, attachmentCount) {
     var list = normalizeFormats(formats);
     var hasSave = typeof window.showSaveFilePicker === 'function';
     var hasDir = typeof window.showDirectoryPicker === 'function';
     if (!hasSave && !hasDir) return Promise.resolve(null);
 
-    var mode = resolvePack(list.length, pack, 0);
+    var attachN = attachmentCount || 0;
+    if (packMode === 'folder') {
+      if (!hasDir) return Promise.resolve(null);
+      return window.showDirectoryPicker({ mode: 'readwrite' }).then(function (dir) {
+        return { kind: 'dir', dir: dir };
+      });
+    }
+
+    var mode = resolvePack(list.length, packMode, attachN);
     if (mode === 'folder') {
       if (!hasDir) return Promise.resolve(null);
       return window.showDirectoryPicker({ mode: 'readwrite' }).then(function (dir) {
@@ -1800,19 +1835,21 @@
     };
     var base = platform + '-' + slugTitle(title) + fileKeyPart(opts.fileKey) + '-' + dateStamp(now);
     return buildExportFiles(base, metaMd, metaYaml, messages, formats, opts).then(function (files) {
-      return { base: base, files: files };
+      var merged = mergeExportSidecarFiles(files, opts);
+      return { base: base, files: merged.files, attachmentCount: merged.attachmentCount };
     });
   }
 
   function exportConversation(opts) {
     var formats = normalizeFormats(opts.formats);
-    var pack = resolvePack(formats.length, opts.pack, 0);
     setExportWarning(
       [exportWarningText(opts), exportNoteText(opts)]
         .filter(Boolean)
         .join('; ')
     );
     return buildExportBundle(opts).then(function (bundle) {
+      var attachN = bundle.attachmentCount || exportAttachmentCount(opts);
+      var pack = resolvePack(formats.length, opts.pack, attachN);
       var base = bundle.base;
       var files = bundle.files;
       if (!files.length) {

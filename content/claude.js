@@ -324,9 +324,160 @@
     return ticks + '\n' + b + '\n' + ticks;
   }
 
+  function sanitizeAttachmentFilename(name) {
+    var n = String(name || 'attachment').replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, ' ').trim();
+    return n || 'attachment';
+  }
+
+  function uniqueAttachmentFilename(name, seen) {
+    var base = sanitizeAttachmentFilename(name);
+    if (!seen[base]) {
+      seen[base] = 1;
+      return base;
+    }
+    var stem = base;
+    var ext = '';
+    var dot = base.lastIndexOf('.');
+    if (dot > 0) {
+      ext = base.slice(dot);
+      stem = base.slice(0, dot);
+    }
+    var n = 2;
+    while (seen[stem + ' (' + n + ')' + ext]) n++;
+    var next = stem + ' (' + n + ')' + ext;
+    seen[base] = (seen[base] || 1) + 1;
+    seen[next] = 1;
+    return next;
+  }
+
+  function mimeForClaudeAttachment(fileType, fileName) {
+    var t = String(fileType || '').toLowerCase();
+    if (t === 'pdf') return 'application/pdf';
+    if (t === 'png') return 'image/png';
+    if (t === 'jpg' || t === 'jpeg') return 'image/jpeg';
+    if (t === 'gif') return 'image/gif';
+    if (t === 'webp') return 'image/webp';
+    if (t === 'txt' || t === 'text' || t === 'text/plain') return 'text/plain;charset=utf-8';
+    var m = String(fileName || '').match(/\.([a-z0-9]+)$/i);
+    if (m) return mimeForClaudeAttachment(m[1], '');
+    return 'text/plain;charset=utf-8';
+  }
+
+  function attachmentMessagesForExport(messages, leafUuid, branchMode) {
+    if (branchMode === 'all') return messages || [];
+    return orderedBranch(messages, leafUuid);
+  }
+
+  async function fetchClaudeBinary(orgId, meta) {
+    var direct =
+      meta.preview_url ||
+      meta.file_url ||
+      meta.url ||
+      meta.download_url ||
+      meta.signed_url ||
+      meta.public_url;
+    if (direct) {
+      var resUrl = await fetch(direct, { credentials: 'include' });
+      if (resUrl.ok) {
+        return {
+          data: await resUrl.arrayBuffer(),
+          mime: resUrl.headers.get('content-type') || 'application/octet-stream'
+        };
+      }
+    }
+    var id = meta.file_uuid || meta.uuid || meta.id;
+    if (!id || !orgId) return null;
+    var paths = [
+      '/api/organizations/' + encodeURIComponent(orgId) + '/files/' + encodeURIComponent(id) + '/content',
+      '/api/organizations/' + encodeURIComponent(orgId) + '/files/' + encodeURIComponent(id) + '/download',
+      '/api/organizations/' + encodeURIComponent(orgId) + '/files/' + encodeURIComponent(id)
+    ];
+    var pi;
+    for (pi = 0; pi < paths.length; pi++) {
+      var res = await fetch(paths[pi], { credentials: 'include' });
+      if (res.ok) {
+        return {
+          data: await res.arrayBuffer(),
+          mime: res.headers.get('content-type') || 'application/octet-stream'
+        };
+      }
+    }
+    return null;
+  }
+
+  async function collectClaudeAttachmentExportFiles(messages, leafUuid, branchMode, orgId) {
+    var branch = attachmentMessagesForExport(messages, leafUuid, branchMode);
+    var seenIds = {};
+    var seenNames = {};
+    var files = [];
+    var warnings = [];
+    var byDisplayName = {};
+    var i;
+    var j;
+    for (i = 0; i < branch.length; i++) {
+      var msg = branch[i];
+      var atts = (msg && msg.attachments) || [];
+      for (j = 0; j < atts.length; j++) {
+        var a = atts[j] || {};
+        var aid = String(a.id || a.uuid || '').trim();
+        if (aid && seenIds[aid]) continue;
+        if (aid) seenIds[aid] = 1;
+        var displayName = String(a.file_name || a.name || 'attachment.txt').trim() || 'attachment.txt';
+        var aname = uniqueAttachmentFilename(displayName, seenNames);
+        var arel = 'attachments/' + aname;
+        var extracted = typeof a.extracted_content === 'string' ? a.extracted_content : '';
+        if (extracted.trim()) {
+          files.push({
+            filename: arel,
+            data: extracted,
+            mime: mimeForClaudeAttachment(a.file_type, aname)
+          });
+          byDisplayName[displayName] = arel;
+          continue;
+        }
+        var binAtt = await fetchClaudeBinary(orgId, a);
+        if (binAtt) {
+          files.push({ filename: arel, data: binAtt.data, mime: binAtt.mime });
+          byDisplayName[displayName] = arel;
+        } else if (aname) {
+          warnings.push('attachment-bytes-unavailable:' + aname);
+        }
+      }
+      var uploadFiles = [].concat((msg && msg.files_v2) || [], (msg && msg.files) || []);
+      for (j = 0; j < uploadFiles.length; j++) {
+        var f = uploadFiles[j] || {};
+        var fid = String(f.file_uuid || f.uuid || f.id || f.file_name || f.name || '').trim();
+        if (fid && seenIds[fid]) continue;
+        if (fid) seenIds[fid] = 1;
+        var fileLabel = String(f.file_name || f.name || 'file').trim() || 'file';
+        var fname = uniqueAttachmentFilename(fileLabel, seenNames);
+        var frel = 'attachments/' + fname;
+        var binFile = await fetchClaudeBinary(orgId, f);
+        if (binFile) {
+          files.push({ filename: frel, data: binFile.data, mime: binFile.mime });
+          byDisplayName[fileLabel] = frel;
+        } else if (fname) {
+          warnings.push('file-bytes-unavailable:' + fname);
+        }
+      }
+    }
+    return { files: files, warnings: warnings, byDisplayName: byDisplayName };
+  }
+
+  function buildSidecarIndex(side) {
+    var idx = { byDisplayName: (side && side.byDisplayName) || {} };
+    var list = (side && side.files) || [];
+    var i;
+    for (i = 0; i < list.length; i++) {
+      var row = list[i];
+      if (row && row.filename) idx[String(row.filename)] = 1;
+    }
+    return idx;
+  }
+
   // Pasted long text and uploaded documents live in attachments[] (with the
-  // extracted text); images/PDF uploads in files[]/files_v2[] (name only).
-  function attachmentsText(msg) {
+  // extracted text); images/PDF uploads in files[]/files_v2[] when download URLs exist.
+  function attachmentsText(msg, sidecarIndex) {
     var out = [];
     var seen = {};
     var atts = (msg && msg.attachments) || [];
@@ -334,8 +485,13 @@
     for (i = 0; i < atts.length; i++) {
       var a = atts[i] || {};
       var name = String(a.file_name || a.name || 'attachment').trim() || 'attachment';
+      var rel = (sidecarIndex && sidecarIndex.byDisplayName && sidecarIndex.byDisplayName[name]) || '';
       var body = typeof a.extracted_content === 'string' ? a.extracted_content : '';
       seen[name] = 1;
+      if (rel && sidecarIndex && sidecarIndex[rel]) {
+        out.push('[Attachment: ' + name + '](' + rel + ')');
+        continue;
+      }
       out.push(body.trim() ? '[Attachment: ' + name + ']\n\n' + fenceText(body) : '[Attachment: ' + name + ']');
     }
     var files = [].concat((msg && msg.files_v2) || [], (msg && msg.files) || []);
@@ -344,16 +500,21 @@
       var fname = String(f.file_name || f.name || '').trim();
       if (!fname || seen[fname]) continue;
       seen[fname] = 1;
-      out.push('[File: ' + fname + ']');
+      var frel = (sidecarIndex && sidecarIndex.byDisplayName && sidecarIndex.byDisplayName[fname]) || '';
+      if (frel && sidecarIndex && sidecarIndex[frel]) {
+        out.push('[File: ' + fname + '](' + frel + ')');
+      } else {
+        out.push('[File: ' + fname + ']');
+      }
     }
     return out.join('\n\n');
   }
 
-  function mapOneApiMessage(msg, modelName) {
+  function mapOneApiMessage(msg, modelName, sidecarIndex) {
     var sender = String(msg.sender || '').toLowerCase();
     if (sender !== 'human' && sender !== 'assistant') return null;
     var parts = messageParts(msg);
-    var extra = attachmentsText(msg);
+    var extra = attachmentsText(msg, sidecarIndex);
     var text = [parts.text, extra].filter(Boolean).join('\n\n');
     if (!text) return null;
     var row = {
@@ -366,11 +527,11 @@
     return row;
   }
 
-  function mapApiMessages(messages, leafUuid, modelName) {
+  function mapApiMessages(messages, leafUuid, modelName, sidecarIndex) {
     var branch = orderedBranch(messages, leafUuid);
     var out = [];
     for (var i = 0; i < branch.length; i++) {
-      var row = mapOneApiMessage(branch[i], modelName);
+      var row = mapOneApiMessage(branch[i], modelName, sidecarIndex);
       if (row) out.push(row);
     }
     return out;
@@ -389,7 +550,7 @@
     return kids;
   }
 
-  function mapApiMessagesAll(messages, leafUuid, modelName) {
+  function mapApiMessagesAll(messages, leafUuid, modelName, sidecarIndex) {
     var byId = {};
     var i;
     for (i = 0; i < (messages || []).length; i++) {
@@ -402,7 +563,7 @@
       var msg = byId[uuid];
       if (!msg || seen[uuid]) return;
       seen[uuid] = 1;
-      var row = mapOneApiMessage(msg, modelName);
+      var row = mapOneApiMessage(msg, modelName, sidecarIndex);
       if (row) {
         if (branchIdx > 0) {
           row.text = '[branch ' + (branchIdx + 1) + ']\n\n' + row.text;
@@ -417,12 +578,12 @@
     }
     var roots = kids[''] || [];
     if (!roots.length && leafUuid && byId[leafUuid]) {
-      return mapApiMessages(messages, leafUuid, modelName);
+      return mapApiMessages(messages, leafUuid, modelName, sidecarIndex);
     }
     for (i = 0; i < roots.length; i++) {
       walk(roots[i].uuid, roots.length > 1 ? i : 0);
     }
-    if (!out.length) return mapApiMessages(messages, leafUuid, modelName);
+    if (!out.length) return mapApiMessages(messages, leafUuid, modelName, sidecarIndex);
     return out;
   }
 
@@ -748,11 +909,29 @@
     }
     var data = await res.json();
     var user = await sessionUser();
+    var orgId = await resolveOrgId();
+    var side = await collectClaudeAttachmentExportFiles(
+      data.chat_messages || [],
+      data.current_leaf_message_uuid,
+      branch,
+      orgId
+    );
+    var sidecarIndex = buildSidecarIndex(side);
     var msgs =
       branch === 'all'
-        ? mapApiMessagesAll(data.chat_messages || [], data.current_leaf_message_uuid, data.model)
-        : mapApiMessages(data.chat_messages || [], data.current_leaf_message_uuid, data.model);
-    return {
+        ? mapApiMessagesAll(
+            data.chat_messages || [],
+            data.current_leaf_message_uuid,
+            data.model,
+            sidecarIndex
+          )
+        : mapApiMessages(
+            data.chat_messages || [],
+            data.current_leaf_message_uuid,
+            data.model,
+            sidecarIndex
+          );
+    var out = {
       title: data.name || currentTitle(),
       chatId: chatId,
       model: data.model || readModelFromDom() || '',
@@ -760,8 +939,12 @@
       userHandle: user.userHandle || '',
       userEmail: user.userEmail || '',
       branch: branch,
-      messages: msgs
+      messages: msgs,
+      exportFiles: side.files,
+      attachmentCount: side.files.length
     };
+    if (side.warnings && side.warnings.length) out.warnings = side.warnings;
+    return out;
   }
 
   async function exportDataFromApi() {
@@ -935,7 +1118,7 @@
           }
           try {
             var payload = await fetchConversationApi(chatId, branchMode);
-            return {
+            var got = {
               platform: 'claude',
               url: chatId === currentChatId() ? location.href : chatUrl(chatId),
               title: payload.title || '',
@@ -947,6 +1130,10 @@
               branch: payload.branch || branchMode,
               messages: payload.messages || []
             };
+            if (payload.exportFiles) got.exportFiles = payload.exportFiles;
+            if (typeof payload.attachmentCount === 'number') got.attachmentCount = payload.attachmentCount;
+            if (payload.warnings) got.warnings = payload.warnings;
+            return got;
           } catch (apiErr) {
             if (apiErr && (apiErr.code === 'NOT_FOUND' || apiErr.code === 'UNAUTHORIZED')) throw apiErr;
             if (chatId === currentChatId() && ctx && typeof ctx.getData === 'function') {

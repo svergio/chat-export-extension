@@ -1545,12 +1545,44 @@
         return window.showSaveFilePicker({ suggestedName });
       }
     }
-    function openPathPicker(formats, suggestedBase, pack) {
+    function exportAttachmentCount(opts) {
+      if (opts && typeof opts.attachmentCount === "number" && opts.attachmentCount > 0) {
+        return opts.attachmentCount;
+      }
+      if (opts && Array.isArray(opts.exportFiles) && opts.exportFiles.length) return opts.exportFiles.length;
+      return 0;
+    }
+    function mergeExportSidecarFiles(formatFiles, opts) {
+      var out = formatFiles.slice();
+      var raw = opts && opts.exportFiles;
+      var count = 0;
+      if (!Array.isArray(raw)) return { files: out, attachmentCount: 0 };
+      for (var i3 = 0; i3 < raw.length; i3++) {
+        var f3 = raw[i3];
+        if (!f3 || f3.data == null || !f3.filename) continue;
+        out.push({
+          ext: "attachment",
+          filename: String(f3.filename).replace(/\\/g, "/"),
+          data: f3.data,
+          mime: f3.mime || "application/octet-stream"
+        });
+        count++;
+      }
+      return { files: out, attachmentCount: count };
+    }
+    function openPathPicker(formats, suggestedBase, packMode, attachmentCount) {
       var list = normalizeFormats(formats);
       var hasSave = typeof window.showSaveFilePicker === "function";
       var hasDir = typeof window.showDirectoryPicker === "function";
       if (!hasSave && !hasDir) return Promise.resolve(null);
-      var mode = resolvePack(list.length, pack, 0);
+      var attachN = attachmentCount || 0;
+      if (packMode === "folder") {
+        if (!hasDir) return Promise.resolve(null);
+        return window.showDirectoryPicker({ mode: "readwrite" }).then(function(dir) {
+          return { kind: "dir", dir };
+        });
+      }
+      var mode = resolvePack(list.length, packMode, attachN);
       if (mode === "folder") {
         if (!hasDir) return Promise.resolve(null);
         return window.showDirectoryPicker({ mode: "readwrite" }).then(function(dir) {
@@ -1641,16 +1673,18 @@
       };
       var base = platform + "-" + slugTitle(title) + fileKeyPart(opts.fileKey) + "-" + dateStamp(now);
       return buildExportFiles(base, metaMd, metaYaml, messages, formats, opts).then(function(files) {
-        return { base, files };
+        var merged = mergeExportSidecarFiles(files, opts);
+        return { base, files: merged.files, attachmentCount: merged.attachmentCount };
       });
     }
     function exportConversation(opts) {
       var formats = normalizeFormats(opts.formats);
-      var pack = resolvePack(formats.length, opts.pack, 0);
       setExportWarning(
         [exportWarningText(opts), exportNoteText(opts)].filter(Boolean).join("; ")
       );
       return buildExportBundle(opts).then(function(bundle) {
+        var attachN = bundle.attachmentCount || exportAttachmentCount(opts);
+        var pack = resolvePack(formats.length, opts.pack, attachN);
         var base = bundle.base;
         var files = bundle.files;
         if (!files.length) {
@@ -4275,7 +4309,6 @@
       if (now - lastIntentRef.current < 400) return;
       lastIntentRef.current = now;
       const selected = formats.slice();
-      const pack = CE2.resolvePack(selected.length, packMode, 0);
       const shift = CE2.wantsPathPicker(ev) || shiftHeldRef.current;
       shiftHeldRef.current = false;
       const mode = shiftModeOf(getPlatformSettings());
@@ -4286,7 +4319,7 @@
       if (saveAs) {
         const suggestedBase = (options.platform || "chat") + "-" + CE2.slugTitle(document.title || "chat") + "-" + CE2.dateStamp();
         try {
-          pickedPromise = CE2.openPathPicker(selected, suggestedBase, pack);
+          pickedPromise = CE2.openPathPicker(selected, suggestedBase, packMode, 0);
         } catch (err) {
           pickedPromise = Promise.reject(err);
         }
@@ -4307,7 +4340,7 @@
                     resolve({
                       kind: "dir",
                       dir: handle,
-                      asZip: pack === "zip",
+                      asZip: packMode === "zip",
                       stored: !!(res && res.ok)
                     });
                   }
@@ -4348,7 +4381,9 @@
           context: payload.context,
           fileKey: payload.fileKey,
           formats: selected,
-          pack,
+          pack: packMode,
+          exportFiles: payload.exportFiles,
+          attachmentCount: payload.attachmentCount,
           picked: picked && picked.kind ? picked : null,
           rebind: deferRebind,
           exportSchemas: settings && settings.exportSchemas,
@@ -4888,6 +4923,8 @@
     if (p3.notes != null) out.notes = p3.notes;
     if (p3.fileKey != null && p3.fileKey !== "") out.fileKey = p3.fileKey;
     if (p3.source != null && p3.source !== "") out.source = p3.source;
+    if (Array.isArray(p3.exportFiles) && p3.exportFiles.length) out.exportFiles = p3.exportFiles;
+    if (typeof p3.attachmentCount === "number") out.attachmentCount = p3.attachmentCount;
     return out;
   }
   function loadPayload(entry, args, ctx) {
@@ -4909,7 +4946,9 @@
         Object.assign({}, payload, {
           formats,
           exportSchemas,
-          schema: schema || void 0
+          schema: schema || void 0,
+          exportFiles: payload.exportFiles,
+          attachmentCount: payload.attachmentCount
         })
       ).then(function(bundle) {
         return { files: bundle.files.map(toProtocolFile), payload };
