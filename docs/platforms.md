@@ -2,7 +2,7 @@
 
 Цель: веб-чаты, на которых вешать export bar. Не весь Similarweb — только то, чем реально пользуются.
 
-Сейчас в расширении (v2.0.3+, **12** платформ): `chatgpt` + `grok` + `grok-x` + `copilot` + `claude` + `qwen` + `deepseek` + `perplexity` + `kimi` + `zai` + `minimax` + `janitorai` (bar-only). MCP / protocol: **11** ids (без `janitorai`).
+Сейчас в расширении (v2.2.0+, **12** платформ): `chatgpt` + `grok` + `grok-x` + `copilot` + `claude` + `qwen` + `deepseek` + `perplexity` + `kimi` + `zai` + `minimax` + `janitorai`. MCP / protocol: **12** ids (включая `janitorai`).
 
 ---
 
@@ -22,7 +22,7 @@
 | Kimi (`kimi`) | Moonshot | `kimi.com/*`, `www.kimi.com/*` | Shipped. Канон — `kimi.com` / `www.kimi.com` (не `kimi.moonshot.cn`). |
 | Z.ai (`zai`) | Zhipu | `chat.z.ai/*` | Shipped. Full export + MCP. |
 | MiniMax (`minimax`) | MiniMax | `agent.minimax.io/*` | Shipped. Agent UI; не Hailuo / `chat.minimaxi.com`. |
-| JanitorAI (`janitorai`) | JanitorAI | `janitorai.com/*`, `www.janitorai.com/*` | Shipped **extension-only** (export bar). Нет в protocol / MCP. |
+| JanitorAI (`janitorai`) | JanitorAI | `janitorai.com/*`, `www.janitorai.com/*` | Shipped bar + MCP (v2.2.0 / server 1.3.0). Start URL `https://janitorai.com/chats`. Projects N/A. |
 
 Grok = **два продукта**:
 1. Standalone — `grok.com`.
@@ -67,11 +67,11 @@ IDE-агенты (Cursor, Copilot in VS Code, Windsurf) — другой surface
 8. Qwen (`chat.qwen.ai`) — **shipped** (`content/qwen.js`)
 8b. GitHub Copilot Chat (`github.com/copilot*`) — **shipped** (`content/copilot.js`)
 
-**P2 — закрыто (bar + MCP, кроме JanitorAI)**
+**P2 — закрыто (bar + MCP)**
 9. Kimi (`kimi.com`, `www.kimi.com`) — **shipped** (`content/kimi.js`) + MCP
 10. Z.ai (`chat.z.ai`) — **shipped** (`content/zai.js`) + MCP
 11. MiniMax (`agent.minimax.io`) — **shipped** (`content/minimax.js`) + MCP
-12. JanitorAI (`janitorai.com`) — **shipped extension-only** (`content/janitorai.js`); не в protocol
+12. JanitorAI (`janitorai.com`) — **shipped** (`content/janitorai.js`) + MCP (v2.2.0)
 
 **P2 Next**
 13. Mistral Le Chat (мб)
@@ -87,7 +87,7 @@ IDE-агенты (Cursor, Copilot in VS Code, Windsurf) — другой surface
 - `manifest.json` → отдельный `matches` на каждый host; Grok X ≠ Grok.com.
 - Не матчить весь `x.com/*` — только `/i/grok*`.
 - SPA: re-inject bar после client navigation (`definePlatform` + `CE.observe`).
-- Character / Janitor — multi-character threads, role labels свои; JanitorAI без MCP ops.
+- Character / Janitor — multi-character threads, role labels свои; JanitorAI MCP admitted (v2.2.0 / server 1.3.0).
 
 ---
 
@@ -123,7 +123,7 @@ Qwen / Kimi / Z.ai / MiniMax — перед релизом перепровер�
 
 ---
 
-## Статус репо (12 extension / 11 MCP)
+## Статус репо (12 extension / 12 MCP)
 
 | Host | Platform ID | Status |
 |------|-------------|--------|
@@ -138,7 +138,7 @@ Qwen / Kimi / Z.ai / MiniMax — перед релизом перепровер�
 | `kimi.com`, `www.kimi.com` | `kimi` | shipped (`content/kimi.js`) — full export + MCP |
 | `chat.z.ai` | `zai` | shipped (`content/zai.js`) — full export + MCP |
 | `agent.minimax.io` | `minimax` | shipped (`content/minimax.js`) — full export + MCP |
-| `janitorai.com`, `www.janitorai.com` | `janitorai` | shipped extension-only (`content/janitorai.js`) — export bar; **not** in protocol/MCP |
+| `janitorai.com`, `www.janitorai.com` | `janitorai` | shipped (`content/janitorai.js`) — export bar + MCP; start `/chats`; projects N/A |
 | Gemini + remaining Next hosts | — | **out of scope / not shipped** |
 
 Обновлять при добавлении платформы (host + статус + DOM quirks).
