@@ -928,6 +928,16 @@
     return byId;
   }
 
+  function grokAssetCdnUrl(keyOrUrl) {
+    var s = String(keyOrUrl || '').trim();
+    if (!s) return '';
+    if (/^https?:\/\//i.test(s)) return s;
+    if (s.indexOf('users/') === 0 || s.indexOf('/users/') === 0) {
+      return 'https://assets.grok.com/' + s.replace(/^\//, '');
+    }
+    return '';
+  }
+
   function responseFileEntries(resp) {
     var entries = [];
     var seen = {};
@@ -943,14 +953,29 @@
     var i;
     for (i = 0; i < meta.length; i++) {
       var m = meta[i] || {};
-      push(m.name || m.fileName, m.url || m.assetUrl || m.downloadUrl || '', 'document');
+      var metaUrl =
+        m.url ||
+        m.assetUrl ||
+        m.downloadUrl ||
+        grokAssetCdnUrl(m.key) ||
+        grokAssetCdnUrl(m.previewImageKey) ||
+        '';
+      var mime = String(m.mimeType || m.mime || '');
+      var kind = mime.indexOf('image/') === 0 ? 'image' : 'document';
+      push(m.name || m.fileName || 'file', metaUrl, kind);
     }
     var atts = [].concat(resp.fileAttachments || [], resp.imageAttachments || []);
     for (i = 0; i < atts.length; i++) {
       var a = atts[i];
-      if (typeof a === 'string') push(a, /^https?:\/\//i.test(a) ? a : '', 'generated');
-      else if (a && typeof a === 'object') {
-        push(a.name || a.fileName, a.url || a.src || '', a.mimeType && String(a.mimeType).indexOf('image/') === 0 ? 'image' : 'document');
+      if (typeof a === 'string') {
+        // Asset id alone is not a URL; metadata.key usually carries the CDN path.
+        push(a, /^https?:\/\//i.test(a) ? a : '', 'generated');
+      } else if (a && typeof a === 'object') {
+        push(
+          a.name || a.fileName,
+          a.url || a.src || grokAssetCdnUrl(a.key) || '',
+          a.mimeType && String(a.mimeType).indexOf('image/') === 0 ? 'image' : 'document'
+        );
       }
     }
     var gen = resp.generatedImageUrls || [];
@@ -978,20 +1003,25 @@
 
   async function fetchGrokGeneratedBytes(url) {
     if (!url || !/^https?:\/\//i.test(url)) return null;
-    try {
-      // assets.grok.com is public; omit credentials (investigation).
-      var res = await fetch(url, { credentials: 'omit' });
-      if (!res.ok) {
-        res = await fetch(url, { credentials: 'include' });
-      }
-      if (!res.ok) return null;
-      return {
-        data: await res.arrayBuffer(),
-        mime: res.headers.get('content-type') || 'application/octet-stream'
-      };
-    } catch (e) {
-      return null;
+    var candidates = [url];
+    // Private CDN assets (isPublic:false) require ?download=1; bare URL → 403.
+    if (/assets\.grok\.com\//i.test(url) && !/[?&]download=/i.test(url)) {
+      candidates.push(url + (url.indexOf('?') >= 0 ? '&' : '?') + 'download=1');
     }
+    var i;
+    for (i = 0; i < candidates.length; i++) {
+      var target = candidates[i];
+      try {
+        var res = await fetch(target, { credentials: 'omit' });
+        if (!res.ok) res = await fetch(target, { credentials: 'include' });
+        if (!res.ok) continue;
+        return {
+          data: await res.arrayBuffer(),
+          mime: res.headers.get('content-type') || 'application/octet-stream'
+        };
+      } catch (e) {}
+    }
+    return null;
   }
 
   function responseStepsText(resp) {

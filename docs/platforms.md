@@ -9,7 +9,7 @@
 | Platform | Export sidecars | Notes |
 |----------|-----------------|-------|
 | chatgpt | **bytes** | DALL·E / `sediment://file_*` → `/backend-api/files/{id}/download` |
-| grok | **bytes** | `generatedImageUrls` → `assets.grok.com/.../image.jpg` |
+| grok | **bytes** | `fileAttachmentAssetMetadata.key` (+ legacy `generatedImageUrls`) → `assets.grok.com/…/image.jpg?download=1` |
 | grok-x | **skip / gap** | Investigation: same CDN as grok via `load-responses`; **content/grok-x.js not wired yet** (GQL text-only export) |
 | claude | **bytes** | `files[]` assets + analysis `present_files` → `wiggle/download-file`; artifacts via frame |
 | qwen | **bytes** | `content_list` `image_gen` → `cdn.qwenlm.ai` |
