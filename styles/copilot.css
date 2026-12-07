@@ -1,5 +1,7 @@
 .chat-export-bar--copilot {
-  display: contents !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 6px !important;
 }
 
 .chat-export-bar--copilot > .chat-export-fmt,

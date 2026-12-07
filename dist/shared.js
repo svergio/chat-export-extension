@@ -9,11 +9,38 @@
   (function(global) {
     "use strict";
     var BAR_ATTR = "data-chat-export-bar";
+    var BOOT_GEN = (Number(global.__chatExportBootGen) || 0) + 1;
+    global.__chatExportBootGen = BOOT_GEN;
+    var contentObservers = [];
+    var contentTornDown = false;
     function runtimeAlive2() {
       try {
-        return !!(global.chrome && chrome.runtime && chrome.runtime.id);
+        if (!global.chrome || !global.chrome.runtime) return true;
+        return !!global.chrome.runtime.id;
       } catch (e3) {
         return false;
+      }
+    }
+    function teardownContentUi() {
+      if (contentTornDown) return;
+      contentTornDown = true;
+      for (var i3 = 0; i3 < contentObservers.length; i3++) {
+        try {
+          contentObservers[i3].disconnect();
+        } catch (eObs) {
+        }
+      }
+      contentObservers = [];
+      var boot = String(BOOT_GEN);
+      var nodes = document.querySelectorAll("[" + BAR_ATTR + "], [data-ce-host], [data-chat-export-menu]");
+      for (var j3 = 0; j3 < nodes.length; j3++) {
+        var el = nodes[j3];
+        if (el.getAttribute("data-chat-export-boot") !== boot) continue;
+        var host = el.parentElement;
+        el.remove();
+        if (host && host.getAttribute("data-ce-host") && !host.querySelector("[" + BAR_ATTR + "]")) {
+          host.remove();
+        }
       }
     }
     var EXT_VERSION = (function() {
@@ -462,6 +489,19 @@
         var el = node;
         var tag = el.tagName.toLowerCase();
         if (tag === "script" || tag === "style" || tag === "noscript" || tag === "svg") {
+          return "";
+        }
+        var className = typeof el.className === "string" ? el.className : "";
+        if (/\bkatex\b/i.test(className) || el.classList && el.classList.contains("katex")) {
+          var ann = el.querySelector('annotation[encoding="application/x-tex"]') || el.querySelector('annotation[encoding="application/x-latex"]');
+          var tex = ann ? String(ann.textContent || "").trim() : "";
+          if (tex) {
+            var display = /\bkatex-display\b/i.test(className) || el.classList && el.classList.contains("katex-display") || !!(el.closest && el.closest(".katex-display"));
+            return display ? "\n\n$$" + tex + "$$\n\n" : "$" + tex + "$";
+          }
+          return "";
+        }
+        if (/\bkatex-html\b/i.test(className) || el.classList && el.classList.contains("katex-html")) {
           return "";
         }
         if (tag === "br") return "\n";
@@ -2120,21 +2160,29 @@
       var scheduled = false;
       function run() {
         scheduled = false;
+        if (contentTornDown || !runtimeAlive2()) {
+          teardownContentUi();
+          return;
+        }
         callback();
       }
       function kick() {
+        if (contentTornDown) return;
         if (scheduled) return;
         scheduled = true;
         requestAnimationFrame(run);
       }
       var mo = new MutationObserver(kick);
+      contentObservers.push(mo);
       mo.observe(document.documentElement, { childList: true, subtree: true });
       kick();
       return mo;
     }
     global.ChatExport = {
       EXT_VERSION,
+      BOOT_GEN,
       BAR_ATTR,
+      teardownContentUi,
       FORMAT_IDS,
       FORMAT_LABEL,
       absUrl,
@@ -4021,10 +4069,31 @@
     const folderBtnRef = T2(null);
     const lastIntentRef = T2(0);
     const t3 = w2(() => createTranslator(localeCode), [localeCode]);
+    function runtimeOk() {
+      return typeof CE2.runtimeAlive === "function" ? CE2.runtimeAlive() : !!(typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.id);
+    }
+    function sendBridgeMsg(payload, cb) {
+      if (!runtimeOk()) {
+        if (typeof CE2.teardownContentUi === "function") CE2.teardownContentUi();
+        if (cb) cb(null);
+        return;
+      }
+      if (typeof chrome === "undefined" || !chrome.runtime || !chrome.runtime.sendMessage) {
+        if (cb) cb(null);
+        return;
+      }
+      chrome.runtime.sendMessage(payload, function(resp) {
+        if (chrome.runtime.lastError || !resp) {
+          if (cb) cb(null);
+          return;
+        }
+        if (cb) cb(resp);
+      });
+    }
     function refreshFolderStatus() {
-      if (typeof chrome === "undefined" || !chrome.runtime || !chrome.runtime.sendMessage) return;
-      chrome.runtime.sendMessage({ type: "ce-bridge", action: "folderStatus" }, function(resp) {
-        if (chrome.runtime.lastError || !resp) return;
+      if (!runtimeOk()) return;
+      sendBridgeMsg({ type: "ce-bridge", action: "folderStatus" }, function(resp) {
+        if (!resp) return;
         setFolderState({ state: resp.state || "none", name: resp.name || null });
       });
     }
@@ -4039,9 +4108,18 @@
       return CE2.watchHostScheme(platform, setScheme);
     }, [platform]);
     A2(() => {
+      if (!runtimeOk()) {
+        if (typeof CE2.teardownContentUi === "function") CE2.teardownContentUi();
+        return void 0;
+      }
       refreshFolderStatus();
-      if (typeof chrome === "undefined" || !chrome.runtime || !chrome.runtime.onMessage) return void 0;
+      const runtime = typeof chrome !== "undefined" ? chrome.runtime : null;
+      if (!runtime || !runtime.onMessage) return void 0;
       function onMsg(msg) {
+        if (!runtimeOk()) {
+          if (typeof CE2.teardownContentUi === "function") CE2.teardownContentUi();
+          return;
+        }
         if (!msg || typeof msg !== "object") return;
         if (msg.type === "ce-folder-changed") {
           setFolderState({ state: msg.state || "none", name: msg.name || null });
@@ -4074,8 +4152,8 @@
           }
         }
       }
-      chrome.runtime.onMessage.addListener(onMsg);
-      return () => chrome.runtime.onMessage.removeListener(onMsg);
+      runtime.onMessage.addListener(onMsg);
+      return () => runtime.onMessage.removeListener(onMsg);
     }, []);
     const nativeClass = options.nativeClass || CE2.nativeButtonClass(options.nativeFrom);
     const nativeIconClass = options.nativeIconClass || CE2.nativeButtonClass(options.nativeIconFrom) || nativeClass;
@@ -4143,13 +4221,13 @@
       }
       if (busy) return;
       if (typeof window.showDirectoryPicker !== "function") {
-        chrome.runtime.sendMessage({ type: "ce-bridge", action: "folderPick", mode: "pick" });
+        sendBridgeMsg({ type: "ce-bridge", action: "folderPick", mode: "pick" });
         return;
       }
       setBusy(true);
       window.showDirectoryPicker({ mode: "readwrite", id: "chat-export", startIn: "downloads" }).then(function(handle) {
         return new Promise(function(resolve) {
-          chrome.runtime.sendMessage(
+          sendBridgeMsg(
             {
               type: "ce-bridge",
               action: "folderStore",
@@ -4285,6 +4363,7 @@
         class: barClass,
         "data-chat-export-bar": platform,
         "data-chat-export-v": CE2.EXT_VERSION,
+        "data-chat-export-boot": CE2.BOOT_GEN,
         "data-ce-scheme": scheme || "dark"
       },
       /* @__PURE__ */ k(
@@ -4371,12 +4450,17 @@
   function injectBar(anchor, options) {
     if (!anchor) return null;
     const CE2 = window.ChatExport;
+    if (typeof CE2.runtimeAlive === "function" && !CE2.runtimeAlive()) {
+      if (typeof CE2.teardownContentUi === "function") CE2.teardownContentUi();
+      return null;
+    }
     const opts = options || {};
     const platform = opts.platform || "chat";
+    const boot = String(CE2.BOOT_GEN || "");
     const existing = document.querySelector("[" + CE2.BAR_ATTR + '="' + platform + '"]');
     if (existing) {
-      const sameVer = existing.getAttribute("data-chat-export-v") === CE2.EXT_VERSION;
-      if (existing.isConnected && anchor.contains(existing) && sameVer) return existing;
+      const sameBoot = existing.getAttribute("data-chat-export-boot") === boot;
+      if (existing.isConnected && anchor.contains(existing) && sameBoot) return existing;
       const host2 = existing.parentElement;
       existing.remove();
       if (host2 && host2.getAttribute("data-ce-host") === platform) host2.remove();
@@ -4385,6 +4469,7 @@
     if (staleMenu) staleMenu.remove();
     const host = document.createElement("div");
     host.setAttribute("data-ce-host", platform);
+    host.setAttribute("data-chat-export-boot", boot);
     host.style.display = "contents";
     if (opts.beforeChild && opts.beforeChild.parentNode && anchor.contains(opts.beforeChild)) {
       opts.beforeChild.parentNode.insertBefore(host, opts.beforeChild);
@@ -4406,6 +4491,7 @@
     "list",
     "get",
     "create",
+    "rename",
     "delete",
     "capabilities",
     "send",
@@ -4578,7 +4664,13 @@
         };
       }
     }
-    const SOFT_PAYWALL_PLATFORMS = { zai: true, minimax: true, perplexity: true };
+    const SOFT_PAYWALL_PLATFORMS = {
+      zai: true,
+      minimax: true,
+      perplexity: true,
+      claude: true,
+      copilot: true
+    };
     if (SOFT_PAYWALL_PLATFORMS[id] && typeof Ops.isSoftPaywallOnly === "function") {
       for (const name of SUBMIT_HOOKS) {
         const wrapped = ops[name];
@@ -4612,6 +4704,10 @@
     }
     CE2.platforms[id] = { id, getData, chatId: currentChatId, ops };
     function mount() {
+      if (typeof CE2.runtimeAlive === "function" && !CE2.runtimeAlive()) {
+        if (typeof CE2.teardownContentUi === "function") CE2.teardownContentUi();
+        return;
+      }
       if (typeof CE2.isPlatformEnabled === "function" && !CE2.isPlatformEnabled(id)) {
         removeBar(CE2, id);
         return;
@@ -4620,10 +4716,11 @@
       const found = typeof spec.composer === "function" ? spec.composer() : null;
       if (!found || !found.el) return;
       const existing = document.querySelector("[" + CE2.BAR_ATTR + '="' + id + '"]');
-      const sameVer = existing && existing.getAttribute("data-chat-export-v") === CE2.EXT_VERSION;
-      const existingOk = existing && existing.isConnected && sameVer && found.el.contains(existing) && isRendered(existing);
+      const boot = String(CE2.BOOT_GEN || "");
+      const sameBoot = existing && existing.getAttribute("data-chat-export-boot") === boot;
+      const existingOk = existing && existing.isConnected && sameBoot && found.el.contains(existing) && isRendered(existing);
       if (existingOk) return;
-      if (existing && existing.isConnected && sameVer && document.querySelector('[data-chat-export-menu="' + id + '"]')) return;
+      if (existing && existing.isConnected && sameBoot && document.querySelector('[data-chat-export-menu="' + id + '"]')) return;
       if (existing) removeBar(CE2, id);
       const nativeFrom = found.nativeFrom || null;
       const nativeIconFrom = found.nativeIconFrom || null;
@@ -4682,6 +4779,7 @@
     "chats.get": "get",
     "chats.export": null,
     "chats.create": "create",
+    "chats.rename": "rename",
     "chats.delete": "delete",
     "chats.send": "send",
     "platform.capabilities": "capabilities",
@@ -4738,6 +4836,12 @@
       messages: Array.isArray(p3.messages) ? p3.messages : []
     };
     if (p3.branch === "all" || p3.branch === "active") out.branch = p3.branch;
+    if (p3.context != null) out.context = p3.context;
+    if (p3.warnings != null) out.warnings = p3.warnings;
+    if (p3.incomplete != null) out.incomplete = p3.incomplete;
+    if (p3.notes != null) out.notes = p3.notes;
+    if (p3.fileKey != null && p3.fileKey !== "") out.fileKey = p3.fileKey;
+    if (p3.source != null && p3.source !== "") out.source = p3.source;
     return out;
   }
   function loadPayload(entry, args, ctx) {
@@ -4861,6 +4965,7 @@
     ensureComposerSubmitted: () => ensureComposerSubmitted,
     fillEditable: () => fillEditable,
     fillRichComposer: () => fillRichComposer,
+    fillTextarea: () => fillTextarea,
     findBusyBanners: () => findBusyBanners,
     findCaptchaWidgets: () => findCaptchaWidgets,
     findStopControl: () => findStopControl,
@@ -5402,6 +5507,15 @@
       el.dispatchEvent(new Event("change", { bubbles: true }));
     }
   }
+  function fillTextarea(el, value) {
+    if (!el) throw new Error("composer not found");
+    try {
+      el.focus();
+    } catch (e3) {
+    }
+    setNativeValue(el, value == null ? "" : String(value));
+    return Promise.resolve();
+  }
   function fillEditable(el, text) {
     if (!el) throw new Error("composer not found");
     var value = String(text == null ? "" : text);
@@ -5901,11 +6015,13 @@
       result = await run();
     } catch (err) {
       var hit = BUSY_OVERRIDABLE.indexOf(err && err.code) >= 0 ? fresh() : null;
-      if (hit) throwBusy(hit);
+      if (hit) {
+        if (!(hit.code === "RATE_LIMIT" && isSoftPaywallOnly(hit.text))) throwBusy(hit);
+      }
       throw err;
     }
     var after = fresh();
-    if (after) throwBusy(after);
+    if (after && !(after.code === "RATE_LIMIT" && isSoftPaywallOnly(after.text))) throwBusy(after);
     return result;
   }
   var STOP_LABEL_RE = /^(stop|cancel response|останов\S*|прерв\S*|стоп)(\s|$)/i;

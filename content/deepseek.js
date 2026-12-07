@@ -47,7 +47,16 @@
   }
 
   function composerActionNodes(scope) {
-    return scope.querySelectorAll('button, [role="button"], .ds-button');
+    return scope.querySelectorAll('button, [role="button"], .ds-button, div[role="button"].ds-atom-button');
+  }
+
+  function isActionDisabled(btn) {
+    if (!btn) return true;
+    if (btn.disabled) return true;
+    if (btn.getAttribute('aria-disabled') === 'true') return true;
+    var cls = String(btn.className || '');
+    if (/\bds-button--disabled\b/.test(cls)) return true;
+    return false;
   }
 
   function findSendButton() {
@@ -63,8 +72,10 @@
       if (btns[i].closest('[data-chat-export], .chat-export-fmt, .chat-export-dl, .chat-export-menu')) continue;
       var cls = String(btns[i].className || '');
       var blob = labelOf(btns[i]);
-      if (/отправ|send|submit/i.test(blob)) return btns[i];
-      if (/\bds-button--primary\b/.test(cls) && /\bds-button--circle\b/.test(cls)) return btns[i];
+      if (/отправ|send|submit/i.test(blob) && !isActionDisabled(btns[i])) return btns[i];
+      if (/\bds-button--primary\b/.test(cls) && /\bds-button--circle\b/.test(cls) && !isActionDisabled(btns[i])) {
+        return btns[i];
+      }
       if (!best && /\bds-button--primary\b/.test(cls)) best = btns[i];
       if (!best && btns[i].querySelector('svg')) best = btns[i];
     }
@@ -216,12 +227,20 @@
     return document.querySelectorAll('[class*="ds-assistant-message"], [data-message-id]');
   }
 
-  function turnKey(turn) {
+  var turnKeySeq = 0;
+
+  function turnKey(turn, i) {
     if (!turn) return '';
-    var idx = turn.getAttribute('data-ce-turn');
-    if (idx) return String(idx);
-    var text = (turn.innerText || '').slice(0, 120);
-    return String(turnNodes().length) + ':' + text;
+    var stamped = turn.getAttribute('data-ce-turn-id') || turn.getAttribute('data-ce-turn');
+    if (stamped) return String(stamped);
+    var id = turn.getAttribute('data-message-id') || turn.id || '';
+    if (!id) {
+      id = 'ce-' + (i != null ? i : turnNodes().length) + '-' + String(++turnKeySeq);
+      try {
+        turn.setAttribute('data-ce-turn-id', id);
+      } catch (e) {}
+    }
+    return id;
   }
 
   function thinkTextFromDom(turn) {
@@ -255,10 +274,7 @@
         return { role: 'user', roleTag: 'user', text: ut, links: CE.collectLinks(clone) };
       }
       var think = thinkTextFromDom(turn);
-      var body =
-        turn.querySelector('.ds-assistant-message-main-content') ||
-        turn.querySelector('.ds-markdown') ||
-        turn;
+      var body = turn.querySelector('.ds-markdown') || turn.querySelector('.ds-assistant-message-main-content') || turn;
       var md = '';
       try {
         md = CE.htmlToMarkdown(body);
@@ -463,10 +479,52 @@
         if (bt) bodyParts.push(bt);
       }
     }
+    var sources = [];
+    var files = [];
+    var searchTypes = ['TOOL_SEARCH', 'SEARCH'];
+    var st;
+    for (st = 0; st < searchTypes.length; st++) {
+      var searches = fragmentsByType(frags, searchTypes[st]);
+      var si;
+      for (si = 0; si < searches.length; si++) {
+        var sc = searches[si].content || searches[si];
+        var results = (sc && sc.results) || [];
+        var rq;
+        for (rq = 0; rq < results.length; rq++) {
+          var sr = results[rq];
+          var surl = (sr && (sr.url || sr.link)) || '';
+          if (surl) sources.push({ title: (sr.title || surl).trim(), url: surl });
+        }
+      }
+    }
+    var opens = fragmentsByType(frags, 'TOOL_OPEN');
+    var oi;
+    for (oi = 0; oi < opens.length; oi++) {
+      var oc = opens[oi].content || opens[oi];
+      var ou = (oc.result && oc.result.url) || oc.url || '';
+      var ot = (oc.result && oc.result.title) || oc.title || ou;
+      if (ou) sources.push({ title: String(ot || ou).trim(), url: ou });
+    }
+    var fileFrags = fragmentsByType(frags, 'FILE');
+    var fi;
+    for (fi = 0; fi < fileFrags.length; fi++) {
+      var fc = fileFrags[fi].content || fileFrags[fi];
+      var flist = (fc && fc.files) || [];
+      var fj;
+      for (fj = 0; fj < flist.length; fj++) {
+        if (flist[fj] && flist[fj].file_name) files.push(String(flist[fj].file_name));
+      }
+    }
     var answer = bodyParts.join('\n\n').trim();
     if (!answer && !thinkParts.length) return null;
     if (thinkParts.length) {
       answer = (answer ? '### DeepThink\n\n' + thinkParts.join('\n\n') + '\n\n' + answer : '### DeepThink\n\n' + thinkParts.join('\n\n')).trim();
+    }
+    if (files.length) {
+      var fileLines = files.map(function (n) {
+        return '[File: ' + n + ']';
+      }).join('\n');
+      answer = answer ? answer + '\n\n' + fileLines : fileLines;
     }
     var row = {
       role: 'assistant',
@@ -475,6 +533,7 @@
       links: []
     };
     if (thinkParts.length) row.thinkingChars = thinkParts.join('\n\n').length;
+    if (sources.length && CE.dedupeSources) row.sources = CE.dedupeSources(sources);
     return row;
   }
 
@@ -496,9 +555,51 @@
     return chain;
   }
 
-  function mapHistoryMessages(data) {
+  function mapHistoryMessagesAll(data) {
     var session = (data && data.chat_session) || {};
     var messages = (data && data.chat_messages) || [];
+    var modelName = session.model_type || '';
+    var kids = {};
+    var i;
+    for (i = 0; i < messages.length; i++) {
+      var m = messages[i];
+      if (!m || !m.message_id) continue;
+      var parent = m.parent_id || m.parent_message_id || '';
+      if (!kids[parent]) kids[parent] = [];
+      kids[parent].push(m);
+    }
+    var out = [];
+    var seen = {};
+    function walk(id, branchIdx) {
+      var list = kids[id] || [];
+      var j;
+      for (j = 0; j < list.length; j++) {
+        var mid = list[j].message_id;
+        if (!mid || seen[mid]) continue;
+        seen[mid] = true;
+        var row = mapApiMessage(list[j], modelName);
+        if (row) {
+          if (branchIdx > 0) row.text = '[branch ' + (branchIdx + 1) + ']\n\n' + row.text;
+          out.push(row);
+        }
+        walk(mid, list.length > 1 ? j : branchIdx);
+      }
+    }
+    walk('', 0);
+    if (!out.length) return mapHistoryMessages(data, 'active');
+    return {
+      title: session.title || findTitle(),
+      chatId: session.id || '',
+      model: modelName,
+      branch: 'all',
+      messages: out
+    };
+  }
+
+  function mapHistoryMessages(data, branchMode) {
+    var session = (data && data.chat_session) || {};
+    var messages = (data && data.chat_messages) || [];
+    if (branchMode === 'all') return mapHistoryMessagesAll(data);
     var leaf =
       session.current_message_id ||
       (messages.length ? messages[messages.length - 1].message_id : '');
@@ -513,16 +614,17 @@
       title: session.title || findTitle(),
       chatId: session.id || '',
       model: modelName,
+      branch: 'active',
       messages: out
     };
   }
 
-  async function fetchHistory(chatId) {
+  async function fetchHistory(chatId, branchMode) {
     var qs = new URLSearchParams({ chat_session_id: chatId });
     var res = await apiFetch('/chat/history_messages?' + qs.toString());
     var data = await readBiz(res, 'get');
     if (!data || !data.chat_messages) rpcErr('NOT_FOUND', 'conversation not found: ' + chatId);
-    return mapHistoryMessages(data);
+    return mapHistoryMessages(data, branchMode);
   }
 
   async function sessionUser() {
@@ -619,14 +721,37 @@
       ta.dispatchEvent(new Event('input', { bubbles: true }));
       ta.dispatchEvent(new Event('change', { bubbles: true }));
     }
-    var send = findSendButton();
-    if (send && !send.disabled) {
+    await Ops.sleep(80);
+    var send = await Ops.waitFor(
+      function () {
+        var btn = findSendButton();
+        return btn && !isActionDisabled(btn) ? btn : null;
+      },
+      { timeoutMs: 3000, message: 'DeepSeek send disabled' }
+    ).catch(function () {
+      return findSendButton();
+    });
+    if (send && !isActionDisabled(send)) {
       send.click();
       return;
     }
-    ta.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true })
-    );
+    if (Ops.dispatchEnter) Ops.dispatchEnter(ta);
+    else {
+      ta.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true })
+      );
+    }
+  }
+
+  async function updateSessionTitle(chatId, title) {
+    var name = String(title || '').trim();
+    if (!name || !chatId) return;
+    var res = await apiFetch('/chat_session/update_title', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_session_id: chatId, title: name })
+    });
+    await readBiz(res, 'rename');
   }
 
   function findNewChatControl() {
@@ -705,8 +830,8 @@
     }
   }
 
-  async function getChatPayload(chatId) {
-    var hist = await fetchHistory(chatId);
+  async function getChatPayload(chatId, branchMode) {
+    var hist = await fetchHistory(chatId, branchMode);
     var u = await sessionUser();
     return {
       platform: 'deepseek',
@@ -717,6 +842,7 @@
       userName: u.userName,
       userHandle: u.userHandle,
       userEmail: u.userEmail,
+      branch: hist.branch || (branchMode === 'all' ? 'all' : 'active'),
       messages: hist.messages
     };
   }
@@ -796,6 +922,7 @@
       },
       get: async function (args, ctx) {
         try {
+          var branchMode = args && args.branch === 'all' ? 'all' : 'active';
           var chatId = args && args.chatId ? String(args.chatId) : '';
           if (!chatId) {
             var exported = await exportDataFromApi();
@@ -809,7 +936,7 @@
             rpcErr('BAD_REQUEST', 'chatId required');
           }
           try {
-            return await getChatPayload(chatId);
+            return await getChatPayload(chatId, branchMode);
           } catch (apiErr) {
             if (apiErr && apiErr.code === 'NOT_FOUND') throw apiErr;
             if (apiErr && apiErr.code === 'UNAUTHORIZED') throw apiErr;
@@ -881,10 +1008,33 @@
             { timeoutMs: 30000, message: 'DeepSeek chat id timeout' }
           );
           var chatId = currentChatId();
+          var title = '';
+          if (args && args.title != null && String(args.title).trim()) {
+            title = Ops.testTitle ? Ops.testTitle(args.title) : String(args.title).trim();
+            if (title) await updateSessionTitle(chatId, title);
+          }
           return {
             platform: 'deepseek',
             chatId: chatId,
-            title: findTitle(),
+            title: title || findTitle(),
+            url: chatUrl(chatId),
+            updatedAt: new Date().toISOString()
+          };
+        } catch (err) {
+          hostErr(err);
+        }
+      },
+      rename: async function (args) {
+        try {
+          var chatId = args && args.chatId ? String(args.chatId) : '';
+          var title = String((args && args.title) || '').trim();
+          if (!chatId) rpcErr('BAD_REQUEST', 'chatId required');
+          if (!title) rpcErr('BAD_REQUEST', 'title is required');
+          await updateSessionTitle(chatId, title);
+          return {
+            platform: 'deepseek',
+            chatId: chatId,
+            title: title,
             url: chatUrl(chatId),
             updatedAt: new Date().toISOString()
           };

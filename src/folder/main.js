@@ -43,10 +43,11 @@ function sendBridge(action, extra) {
 
 function closeSoon() {
   setTimeout(function () {
-    chrome.windows.getCurrent(function (win) {
-      if (!win || win.type === 'popup' || state.tabId == null) window.close();
-      else chrome.tabs.remove(state.tabId);
+    // folder.html is opened as a same-window tab; fall back to window.close for edge cases.
+    if (state.tabId != null) chrome.tabs.remove(state.tabId).catch(function () {
+      window.close();
     });
+    else window.close();
   }, 1200);
 }
 

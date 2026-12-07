@@ -317,10 +317,36 @@ function ExportBarInner({ options }) {
 
   const t = useMemo(() => createTranslator(localeCode), [localeCode]);
 
+  function runtimeOk() {
+    return typeof CE.runtimeAlive === 'function'
+      ? CE.runtimeAlive()
+      : !!(typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id);
+  }
+
+  function sendBridgeMsg(payload, cb) {
+    // Dead content scripts must not talk to chrome.runtime; observe()/BOOT_GEN tear them down.
+    if (!runtimeOk()) {
+      if (typeof CE.teardownContentUi === 'function') CE.teardownContentUi();
+      if (cb) cb(null);
+      return;
+    }
+    if (typeof chrome === 'undefined' || !chrome.runtime || !chrome.runtime.sendMessage) {
+      if (cb) cb(null);
+      return;
+    }
+    chrome.runtime.sendMessage(payload, function (resp) {
+      if (chrome.runtime.lastError || !resp) {
+        if (cb) cb(null);
+        return;
+      }
+      if (cb) cb(resp);
+    });
+  }
+
   function refreshFolderStatus() {
-    if (typeof chrome === 'undefined' || !chrome.runtime || !chrome.runtime.sendMessage) return;
-    chrome.runtime.sendMessage({ type: 'ce-bridge', action: 'folderStatus' }, function (resp) {
-      if (chrome.runtime.lastError || !resp) return;
+    if (!runtimeOk()) return;
+    sendBridgeMsg({ type: 'ce-bridge', action: 'folderStatus' }, function (resp) {
+      if (!resp) return;
       setFolderState({ state: resp.state || 'none', name: resp.name || null });
     });
   }
@@ -338,9 +364,18 @@ function ExportBarInner({ options }) {
   }, [platform]);
 
   useEffect(() => {
+    if (!runtimeOk()) {
+      if (typeof CE.teardownContentUi === 'function') CE.teardownContentUi();
+      return undefined;
+    }
     refreshFolderStatus();
-    if (typeof chrome === 'undefined' || !chrome.runtime || !chrome.runtime.onMessage) return undefined;
+    const runtime = typeof chrome !== 'undefined' ? chrome.runtime : null;
+    if (!runtime || !runtime.onMessage) return undefined;
     function onMsg(msg) {
+      if (!runtimeOk()) {
+        if (typeof CE.teardownContentUi === 'function') CE.teardownContentUi();
+        return;
+      }
       if (!msg || typeof msg !== 'object') return;
       if (msg.type === 'ce-folder-changed') {
         setFolderState({ state: msg.state || 'none', name: msg.name || null });
@@ -374,8 +409,8 @@ function ExportBarInner({ options }) {
         }
       }
     }
-    chrome.runtime.onMessage.addListener(onMsg);
-    return () => chrome.runtime.onMessage.removeListener(onMsg);
+    runtime.onMessage.addListener(onMsg);
+    return () => runtime.onMessage.removeListener(onMsg);
   }, []);
 
   const nativeClass = options.nativeClass || CE.nativeButtonClass(options.nativeFrom);
@@ -452,8 +487,9 @@ function ExportBarInner({ options }) {
       ev.stopPropagation();
     }
     if (busy) return;
+    // No in-page picker: open folder.html as a same-window tab (not a detached window).
     if (typeof window.showDirectoryPicker !== 'function') {
-      chrome.runtime.sendMessage({ type: 'ce-bridge', action: 'folderPick', mode: 'pick' });
+      sendBridgeMsg({ type: 'ce-bridge', action: 'folderPick', mode: 'pick' });
       return;
     }
     setBusy(true);
@@ -461,7 +497,7 @@ function ExportBarInner({ options }) {
       .showDirectoryPicker({ mode: 'readwrite', id: 'chat-export', startIn: 'downloads' })
       .then(function (handle) {
         return new Promise(function (resolve) {
-          chrome.runtime.sendMessage(
+          sendBridgeMsg(
             {
               type: 'ce-bridge',
               action: 'folderStore',
@@ -620,6 +656,7 @@ function ExportBarInner({ options }) {
       class={barClass}
       data-chat-export-bar={platform}
       data-chat-export-v={CE.EXT_VERSION}
+      data-chat-export-boot={CE.BOOT_GEN}
       data-ce-scheme={scheme || 'dark'}
     >
       <button
@@ -717,12 +754,17 @@ function ExportBarInner({ options }) {
 export function injectBar(anchor, options) {
   if (!anchor) return null;
   const CE = window.ChatExport;
+  if (typeof CE.runtimeAlive === 'function' && !CE.runtimeAlive()) {
+    if (typeof CE.teardownContentUi === 'function') CE.teardownContentUi();
+    return null;
+  }
   const opts = options || {};
   const platform = opts.platform || 'chat';
+  const boot = String(CE.BOOT_GEN || '');
   const existing = document.querySelector('[' + CE.BAR_ATTR + '="' + platform + '"]');
   if (existing) {
-    const sameVer = existing.getAttribute('data-chat-export-v') === CE.EXT_VERSION;
-    if (existing.isConnected && anchor.contains(existing) && sameVer) return existing;
+    const sameBoot = existing.getAttribute('data-chat-export-boot') === boot;
+    if (existing.isConnected && anchor.contains(existing) && sameBoot) return existing;
     const host = existing.parentElement;
     existing.remove();
     if (host && host.getAttribute('data-ce-host') === platform) host.remove();
@@ -732,6 +774,7 @@ export function injectBar(anchor, options) {
 
   const host = document.createElement('div');
   host.setAttribute('data-ce-host', platform);
+  host.setAttribute('data-chat-export-boot', boot);
   host.style.display = 'contents';
 
   if (opts.beforeChild && opts.beforeChild.parentNode && anchor.contains(opts.beforeChild)) {

@@ -115,9 +115,11 @@
 
     chrome.storage.local.get(['ce.settings'], (got) => {
       const cur = (got && got['ce.settings']) || {};
+      const original = Object.assign({}, cur);
       const seeded = Object.assign({}, cur, {
         tosVersion: Math.max(Number(cur.tosVersion) || 0, 1),
         faqVersion: Math.max(Number(cur.faqVersion) || 0, 2),
+        // Keep a real ceb_ when present; only seed FAKE_KEY when empty (mask UI check).
         apiKey: typeof cur.apiKey === 'string' && cur.apiKey.trim() ? cur.apiKey : FAKE_KEY,
         serverOn: false,
         host: cur.host || '127.0.0.1',
@@ -147,11 +149,12 @@
                   !!tokenShown && tokenShown.includes('…') && !tokenShown.includes('ceb_b8bfc5d4383f88');
                 const hostOpacity = locked.host ? Number(getComputedStyle(locked.host).opacity) : null;
 
-                patchSettings({ serverOn: false }, () => {
+                // Always restore pre-probe settings (serverOn/apiKey/label) so live MCP stays enrolled.
+                chrome.storage.local.set({ 'ce.settings': original }, () => {
                   setTimeout(() => {
                     openAdvanced();
                     const restored = readGateway();
-                    assertUnlocked(restored);
+                    if (!original.serverOn) assertUnlocked(restored);
                     resolve({
                       ok: fails.length === 0,
                       fails: fails.slice(0, 12),
@@ -160,7 +163,8 @@
                       tokenMasked: tokenMasked,
                       hostDisabledOn: hostDisabledOn,
                       copyEnabledOn: copyEnabledOn,
-                      hostOpacity: hostOpacity
+                      hostOpacity: hostOpacity,
+                      restoredOriginal: true
                     });
                   }, 280);
                 });

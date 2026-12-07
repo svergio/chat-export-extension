@@ -102,16 +102,23 @@
     return CE.findOverflowScroller(sample);
   }
 
+  var ceTurnSeq = 0;
+
   function turnKey(el, i) {
     if (!el) return 'n' + i;
-    return (
+    var stable =
       el.id ||
       el.getAttribute('data-message-id') ||
       el.getAttribute('data-testid') ||
       el.getAttribute('data-turn-id') ||
-      (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 96) ||
-      'n' + i
-    );
+      el.getAttribute('data-ce-turn-id');
+    if (!stable) {
+      stable = String(++ceTurnSeq);
+      try {
+        el.setAttribute('data-ce-turn-id', stable);
+      } catch (e) {}
+    }
+    return stable;
   }
 
   function turnNodes(root) {
@@ -880,9 +887,42 @@
     return /python/i.test(to) || /python/i.test(name);
   }
 
+  function metadataExtras(meta) {
+    var out = [];
+    var atts = (meta && meta.attachments) || [];
+    var i;
+    for (i = 0; i < atts.length; i++) {
+      var a = atts[i] || {};
+      var name = a.name || a.id || a.file_name || 'attachment';
+      if (a.text) out.push('[Attachment: ' + name + ']\n\n' + String(a.text));
+      else if (a.mime_type || a.height) out.push('[Attachment: ' + name + ']');
+    }
+    return out.join('\n\n');
+  }
+
   function contentToText(content, role, m) {
     var c = content || {};
     var type = String(c.content_type || '');
+    if (type === 'thoughts') {
+      var thoughts = c.thoughts || [];
+      var tparts = [];
+      var ti;
+      for (ti = 0; ti < thoughts.length; ti++) {
+        var chunk = thoughts[ti] && (thoughts[ti].content || thoughts[ti].summary);
+        if (chunk && String(chunk).trim()) tparts.push(String(chunk).trim());
+      }
+      return tparts.join('\n\n');
+    }
+    if (type === 'reasoning_recap') {
+      return String(c.text || c.recap || '').trim();
+    }
+    if (type === 'tether_quote') {
+      var tq = c.metadata || c;
+      var qtext = String(tq.text || tq.quote || c.text || '').trim();
+      var qurl = tq.url || tq.href || '';
+      if (qtext && qurl) return qtext + '\n\n' + qurl;
+      return qtext;
+    }
     if (type === 'code') {
       if (!isPythonTurn(m) || typeof c.text !== 'string' || !c.text.trim()) return '';
       var lang = c.language && c.language !== 'unknown' ? String(c.language) : 'python';
@@ -905,8 +945,10 @@
     if (role === 'tool' && type === 'execution_output' && isPythonTurn(m)) role = 'assistant';
     else if (role !== 'user' && role !== 'assistant') return null;
     var text = contentToText(m.content, m.author.role, m);
-    if (!text) return null;
     var meta = m.metadata || {};
+    var extra = metadataExtras(meta);
+    if (extra) text = text ? text + '\n\n' + extra : extra;
+    if (!text) return null;
     var model = meta.model_slug || meta.resolved_model_slug || meta.default_model_slug || '';
     var msg = {
       role: role,
@@ -948,6 +990,43 @@
     return out;
   }
 
+  function childrenInMapping(mapping) {
+    var kids = {};
+    var id;
+    for (id in mapping) {
+      if (!Object.prototype.hasOwnProperty.call(mapping, id)) continue;
+      var parent = mapping[id].parent || '';
+      if (!kids[parent]) kids[parent] = [];
+      kids[parent].push(id);
+    }
+    return kids;
+  }
+
+  function mappingToMessagesAll(conv, warnings) {
+    var mapping = (conv && conv.mapping) || {};
+    var kids = childrenInMapping(mapping);
+    var out = [];
+    var seen = {};
+    function walk(nodeId, branchIdx) {
+      if (!nodeId || !mapping[nodeId] || seen[nodeId]) return;
+      seen[nodeId] = true;
+      var msg = nodeToMessage(mapping[nodeId]);
+      if (msg) {
+        if (branchIdx > 0) msg.text = '[branch ' + (branchIdx + 1) + ']\n\n' + msg.text;
+        out.push(msg);
+      }
+      var childs = kids[nodeId] || [];
+      var c;
+      for (c = 0; c < childs.length; c++) walk(childs[c], childs.length > 1 ? c : branchIdx);
+    }
+    var roots = kids[''] || [];
+    if (!roots.length && conv && conv.current_node) return mappingToMessages(conv, warnings);
+    var i;
+    for (i = 0; i < roots.length; i++) walk(roots[i], roots.length > 1 ? i : 0);
+    if (!out.length) return mappingToMessages(conv, warnings);
+    return out;
+  }
+
   async function sessionUser() {
     try {
       var res = await fetch('/api/auth/session', { credentials: 'include' });
@@ -971,12 +1050,14 @@
     return res.json();
   }
 
-  async function getChatPayload(chatId) {
+  async function getChatPayload(chatId, branchMode) {
     var conv = await fetchConversation(chatId);
     var user = await sessionUser();
     var meta = findUserMeta();
     var warnings = [];
-    var messages = mappingToMessages(conv, warnings);
+    var branch = branchMode === 'all' ? 'all' : 'active';
+    var messages =
+      branch === 'all' ? mappingToMessagesAll(conv, warnings) : mappingToMessages(conv, warnings);
     return {
       warnings: warnings,
       title: conv.title || findTitle(),
@@ -985,6 +1066,7 @@
       userName: meta.userName || user.name || '',
       userHandle: meta.userHandle || '',
       userEmail: meta.userEmail || user.email || '',
+      branch: branch,
       messages: messages
     };
   }
@@ -1376,6 +1458,7 @@
       },
       get: async function (args, ctx) {
         try {
+          var branchMode = args && args.branch === 'all' ? 'all' : 'active';
           var chatId = args && args.chatId ? String(args.chatId) : '';
           if (!chatId) {
             var exported = await exportDataFromApi();
@@ -1389,7 +1472,7 @@
             rpcErr('BAD_REQUEST', 'chatId required');
           }
           try {
-            var payload = await getChatPayload(chatId);
+            var payload = await getChatPayload(chatId, branchMode);
             return Object.assign(
               {
                 platform: 'chatgpt',
@@ -1483,6 +1566,24 @@
           };
         } catch (err) {
           hostErr(gateAwareTimeout(err));
+        }
+      },
+      rename: async function (args) {
+        try {
+          var chatId = args && args.chatId ? String(args.chatId) : '';
+          var title = String((args && args.title) || '').trim();
+          if (!chatId) rpcErr('BAD_REQUEST', 'chatId required');
+          if (!title) rpcErr('BAD_REQUEST', 'title is required');
+          await patchTitle(chatId, title);
+          return {
+            platform: 'chatgpt',
+            chatId: chatId,
+            title: title,
+            url: location.origin + '/c/' + chatId,
+            updatedAt: new Date().toISOString()
+          };
+        } catch (err) {
+          hostErr(err);
         }
       },
       delete: async function (args) {

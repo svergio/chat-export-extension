@@ -210,7 +210,9 @@
       if (host === "perplexity.ai" || host === "www.perplexity.ai" || host.endsWith(".perplexity.ai")) {
         return "perplexity";
       }
-      if (host === "kimi.com" || host === "www.kimi.com" || host.endsWith(".kimi.com")) return "kimi";
+      if (host === "kimi.ai" || host === "www.kimi.ai" || host.endsWith(".kimi.ai") || host === "kimi.com" || host === "www.kimi.com" || host.endsWith(".kimi.com")) {
+        return "kimi";
+      }
       if (host === "chat.z.ai" || host.endsWith(".z.ai")) return "zai";
       if (host === "agent.minimax.io") return "minimax";
       if (host === "janitorai.com" || host === "www.janitorai.com" || host.endsWith(".janitorai.com")) {
@@ -1191,10 +1193,10 @@
   }
   function closeSoon() {
     setTimeout(function() {
-      chrome.windows.getCurrent(function(win) {
-        if (!win || win.type === "popup" || state.tabId == null) window.close();
-        else chrome.tabs.remove(state.tabId);
+      if (state.tabId != null) chrome.tabs.remove(state.tabId).catch(function() {
+        window.close();
       });
+      else window.close();
     }, 1200);
   }
   function render() {

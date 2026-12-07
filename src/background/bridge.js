@@ -24,6 +24,7 @@ const CONTENT_RPC_TYPE = 'chat-export-rpc';
 const CONTENT_PING_TYPE = 'chat-export-ping';
 const MUTATING_OPS = {
   'chats.create': true,
+  'chats.rename': true,
   'chats.send': true,
   'chats.delete': true,
   'chats.ask_selection': true,
@@ -31,6 +32,7 @@ const MUTATING_OPS = {
 };
 const CREATE_OPS = {
   'chats.create': true,
+  'chats.rename': true,
   'chats.send': true,
   'chats.ask_selection': true,
   'chats.side_ask': true
@@ -55,7 +57,7 @@ const PLATFORM_START = {
   qwen: 'https://chat.qwen.ai/',
   deepseek: 'https://chat.deepseek.com/',
   perplexity: 'https://www.perplexity.ai/',
-  kimi: 'https://www.kimi.com/',
+  kimi: 'https://www.kimi.ai/',
   zai: 'https://chat.z.ai/',
   minimax: 'https://agent.minimax.io/',
   janitorai: 'https://janitorai.com/'
@@ -145,7 +147,14 @@ function matchPlatform(platform, url) {
     return host === 'perplexity.ai' || host.endsWith('.perplexity.ai');
   }
   if (platform === 'kimi') {
-    return host === 'kimi.com' || host === 'www.kimi.com' || host.endsWith('.kimi.com');
+    return (
+      host === 'kimi.ai' ||
+      host === 'www.kimi.ai' ||
+      host.endsWith('.kimi.ai') ||
+      host === 'kimi.com' ||
+      host === 'www.kimi.com' ||
+      host.endsWith('.kimi.com')
+    );
   }
   if (platform === 'zai') {
     return host === 'chat.z.ai' || host.endsWith('.z.ai');
@@ -621,6 +630,28 @@ async function injectPlatformContent(tabId, platform) {
     }
   } catch (e2) {}
   return '';
+}
+
+// After extension reload/update, declarative content_scripts do not re-run on open tabs.
+// Re-inject so a fresh BOOT_GEN owns the bar; zombie scripts tear down on !runtimeAlive().
+export async function reinjectOpenProviderTabs() {
+  if (!chrome.tabs || !chrome.tabs.query) return;
+  let tabs;
+  try {
+    tabs = await chrome.tabs.query({});
+  } catch (e) {
+    return;
+  }
+  if (!tabs || !tabs.length) return;
+  for (let i = 0; i < tabs.length; i++) {
+    const tab = tabs[i];
+    if (!tab || tab.id == null) continue;
+    const platform = platformFromUrl(tab.url || tab.pendingUrl || '');
+    if (!platform || !PLATFORM_CONTENT[platform]) continue;
+    try {
+      await injectPlatformContent(tab.id, platform);
+    } catch (eInj) {}
+  }
 }
 
 async function ensureContentReady(tabId, platform) {

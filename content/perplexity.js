@@ -225,10 +225,20 @@
     return nodes;
   }
 
+  var turnKeySeq = 0;
+
   function turnKey(el, idx) {
     if (!el) return 'n' + idx;
-    if (isUserBubble(el)) return 'u:' + (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 96);
-    return 'a:' + (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 96);
+    var stamped = el.getAttribute('data-ce-turn-id');
+    if (stamped) return stamped;
+    var id = el.getAttribute('data-message-id') || el.id || '';
+    if (!id) {
+      id = (isUserBubble(el) ? 'u:' : 'a:') + 'ce-' + idx + '-' + String(++turnKeySeq);
+      try {
+        el.setAttribute('data-ce-turn-id', id);
+      } catch (e) {}
+    }
+    return id;
   }
 
   function extractSourcesSync(turn, body) {
@@ -361,20 +371,24 @@
 
   function extractAnswerFromBlocks(blocks) {
     if (!blocks || !blocks.length) return '';
+    var parts = [];
     var i;
     for (i = 0; i < blocks.length; i++) {
       var usage = String(blocks[i].intended_usage || '');
-      if (/ask_text.*markdown|^ask_text$/i.test(usage)) {
+      if (/ask_text|markdown/i.test(usage)) {
         var answer = blocks[i].markdown_block && blocks[i].markdown_block.answer;
-        if (answer && String(answer).trim()) return String(answer).trim();
+        if (answer && String(answer).trim()) parts.push(String(answer).trim());
+        else if (blocks[i].text && String(blocks[i].text).trim()) parts.push(String(blocks[i].text).trim());
       }
     }
+    if (parts.length) return parts.join('\n\n');
     for (i = 0; i < blocks.length; i++) {
       var md = blocks[i].markdown_block && blocks[i].markdown_block.answer;
-      if (md && String(md).trim().length > 16) return String(md).trim();
+      if (md && String(md).trim()) parts.push(String(md).trim());
     }
+    if (parts.length) return parts.join('\n\n');
     var text = blocks[0] && blocks[0].text;
-    if (text && String(text).trim().length > 16) return String(text).trim();
+    if (text && String(text).trim()) return String(text).trim();
     return '';
   }
 
@@ -900,6 +914,49 @@
             platform: 'perplexity',
             chatId: chatId,
             title: findTitle(),
+            url: chatUrl(chatId),
+            updatedAt: new Date().toISOString()
+          };
+        } catch (err) {
+          hostErr(err);
+        }
+      },
+      rename: async function (args) {
+        try {
+          var chatId = args && args.chatId ? String(args.chatId) : '';
+          var title = String((args && args.title) || '').trim();
+          if (!chatId) rpcErr('BAD_REQUEST', 'chatId required');
+          if (!title) rpcErr('BAD_REQUEST', 'title is required');
+          var loaded = await loadThreadApi(chatId);
+          if (!loaded) rpcErr('NOT_FOUND', 'thread not found: ' + chatId);
+          var entry = (loaded.data.entries && loaded.data.entries[0]) || {};
+          var cached =
+            threadTokenCache[chatId] ||
+            threadTokenCache[loaded.chatId] ||
+            (entry.context_uuid && threadTokenCache[entry.context_uuid]);
+          var token = entry.read_write_token || (cached && cached.read_write_token) || null;
+          var entryUuid = resolveDeleteEntryUuid(entry, cached);
+          if (!token || !entryUuid) {
+            var fromList = await lookupDeleteCredsFromList(chatId, entry.context_uuid || loaded.chatId);
+            if (fromList) {
+              entryUuid = entryUuid || fromList.entry_uuid;
+              token = token || fromList.read_write_token;
+            }
+          }
+          if (!token || !entryUuid) rpcErr('HOST_ERROR', 'rename tokens missing');
+          var res = await apiFetch('/rest/thread/update_thread_title' + API_QS, {
+            method: 'POST',
+            body: JSON.stringify({ entry_uuid: entryUuid, read_write_token: token, title: title })
+          });
+          if (res.status === 404) rpcErr('NOT_FOUND', 'thread not found: ' + chatId);
+          if (!(res.status >= 200 && res.status < 300)) {
+            var body = await res.text();
+            rpcErr('HOST_ERROR', 'rename ' + res.status + ' ' + body.slice(0, 120));
+          }
+          return {
+            platform: 'perplexity',
+            chatId: chatId,
+            title: title,
             url: chatUrl(chatId),
             updatedAt: new Date().toISOString()
           };

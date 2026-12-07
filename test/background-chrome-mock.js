@@ -32,7 +32,7 @@ export function makeChrome(opts = {}) {
   const alive = new Set(opts.tabs || []);
   const windows = new Map();
   const listeners = { message: [], tabRemoved: [], winRemoved: [] };
-  const log = { tabMessages: [], broadcasts: [], created: [], popups: [], writes: [] };
+  const log = { tabMessages: [], broadcasts: [], created: [], folderTabs: [], popups: [], writes: [] };
   const folder = Object.assign(
     {
       state: 'none',
@@ -68,7 +68,8 @@ export function makeChrome(opts = {}) {
     tabs: {
       get: async (id) => {
         if (!alive.has(id)) throw new Error('No tab with id: ' + id);
-        return { id };
+        const hit = log.folderTabs.find((t) => t.id === id);
+        return hit || { id, windowId: 1 };
       },
       sendMessage: async (tabId, msg) => {
         log.tabMessages.push({ tabId, msg });
@@ -78,7 +79,20 @@ export function makeChrome(opts = {}) {
       create: async (props) => {
         if (opts.createThrows) throw new Error('tabs.create failed');
         log.created.push(props.url);
-        return { id: nextId++ };
+        const tab = {
+          id: nextId++,
+          url: props.url,
+          windowId: props.windowId != null ? props.windowId : 1,
+          index: props.index != null ? props.index : 0
+        };
+        alive.add(tab.id);
+        if (String(props.url || '').indexOf('folder.html') >= 0) log.folderTabs.push(tab);
+        return tab;
+      },
+      update: async (id, props) => {
+        const hit = log.folderTabs.find((t) => t.id === id);
+        if (hit && props) Object.assign(hit, props);
+        return hit || { id };
       },
       onRemoved: { addListener: (fn) => listeners.tabRemoved.push(fn) }
     },
@@ -132,6 +146,13 @@ export function makeChrome(opts = {}) {
     closeWindow: async (id) => {
       windows.delete(id);
       for (const fn of listeners.winRemoved) fn(id);
+      await settle();
+    },
+    closeFolderTab: async (id) => {
+      const idx = log.folderTabs.findIndex((t) => t.id === id);
+      if (idx >= 0) log.folderTabs.splice(idx, 1);
+      alive.delete(id);
+      for (const fn of listeners.tabRemoved) fn(id, {});
       await settle();
     }
   };

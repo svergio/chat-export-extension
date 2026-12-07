@@ -63,6 +63,7 @@
   async function apiFetch(path, opts) {
     opts = opts || {};
     var headers = apiHeaders(opts.headers || {});
+    if (opts.skipBearer) delete headers.Authorization;
     return fetch(path, {
       method: opts.method || 'GET',
       credentials: 'include',
@@ -87,10 +88,20 @@
     if (json && json.success === false) {
       var code = (json.data && json.data.code) || 'HOST_ERROR';
       var details = (json.data && json.data.details) || json.message || '';
+      var blob = (String(code) + ' ' + String(details)).toLowerCase();
+      if (/unauthorized|token has expired/.test(blob)) rpcErr('UNAUTHORIZED', details || code);
       if (/not.?found/i.test(String(code)) || /not.?found/i.test(details)) rpcErr('NOT_FOUND', details || code);
       rpcErr('HOST_ERROR', code + ': ' + details);
     }
     return (json && json.data) != null ? json.data : json;
+  }
+
+  async function apiFetchAuth(path, opts) {
+    var res = await apiFetch(path, opts);
+    if ((res.status === 401 || res.status === 403) && accessToken()) {
+      res = await apiFetch(path, Object.assign({}, opts || {}, { skipBearer: true }));
+    }
+    return res;
   }
 
   function toChat(row) {
@@ -159,8 +170,66 @@
       }
     }
     var text = parts.join('\n\n').trim();
-    if (!text) text = String(m.content || '').trim();
+    if (!text) text = serializeContent(m.content);
+    if (thinking) {
+      text = ('> **Thinking:**\n\n' + thinking + (text ? '\n\n' + text : '')).trim();
+    }
     return { text: text, thinkingChars: thinking.length };
+  }
+
+  function serializeContent(content) {
+    if (typeof content === 'string') return content.trim();
+    if (!Array.isArray(content)) return String(content || '').trim();
+    var out = [];
+    var i;
+    for (i = 0; i < content.length; i++) {
+      var piece = content[i];
+      if (!piece) continue;
+      if (typeof piece === 'string') {
+        if (piece.trim()) out.push(piece.trim());
+        continue;
+      }
+      var kind = String(piece.type || piece.content_type || '').toLowerCase();
+      if (kind === 'text' || piece.text) {
+        var t = String(piece.text || '').trim();
+        if (t) out.push(t);
+        continue;
+      }
+      if (kind === 'image' || piece.image) {
+        out.push('[image]');
+        continue;
+      }
+      var url = piece.url || piece.file_url || (piece.file && piece.file.url) || '';
+      var name = piece.name || piece.file_name || 'file';
+      if (url) out.push('[' + name + '](' + url + ')');
+      else if (name) out.push('[File: ' + name + ']');
+    }
+    return out.join('\n\n').trim();
+  }
+
+  function orderedBranchFromMap(messagesMap, leafId) {
+    var byId = messagesMap || {};
+    var chain = [];
+    var cur = leafId;
+    var guard = 0;
+    while (cur && byId[cur] && guard++ < 5000) {
+      chain.push(byId[cur]);
+      cur = byId[cur].parent_id || byId[cur].parentId || '';
+    }
+    chain.reverse();
+    if (chain.length) return chain;
+    var keys = Object.keys(byId);
+    keys.sort(function (a, b) {
+      return (Number(byId[a].timestamp) || 0) - (Number(byId[b].timestamp) || 0);
+    });
+    var out = [];
+    var i;
+    for (i = 0; i < keys.length; i++) out.push(byId[keys[i]]);
+    return out;
+  }
+
+  function allMessagesFromMap(messagesMap) {
+    return orderedBranchFromMap(messagesMap, '');
   }
 
   function mapApiMessages(messages, fallbackModel) {
@@ -173,7 +242,7 @@
       if (role !== 'user' && role !== 'assistant') continue;
       var model = m.modelName || m.model || fallbackModel || '';
       if (role === 'user') {
-        var ut = String(m.content || '').trim();
+        var ut = serializeContent(m.content);
         if (!ut) continue;
         out.push({
           role: 'user',
@@ -236,6 +305,10 @@
       document.querySelector('button[aria-label="Отправить"]') ||
       document.querySelector('button[aria-label="Send" i]')
     );
+  }
+
+  function sendReady(btn) {
+    return !!(btn && visible(btn) && !btn.disabled && !(btn.classList && btn.classList.contains('disabled')));
   }
 
   function findStopButton() {
@@ -305,11 +378,21 @@
     );
   }
 
+  var turnKeySeq = 0;
+
   function turnKey(el, i) {
     if (!el) return 'n' + i;
+    var stamped = el.getAttribute('data-ce-turn-id');
+    if (stamped) return stamped;
     var cls = el.className || '';
-    var text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80);
-    return (cls.indexOf('user') >= 0 ? 'u:' : 'a:') + text || 'n' + i;
+    var id = el.getAttribute('data-message-id') || el.id || '';
+    if (!id) {
+      id = (cls.indexOf('user') >= 0 ? 'u:' : 'a:') + 'ce-' + i + '-' + String(++turnKeySeq);
+      try {
+        el.setAttribute('data-ce-turn-id', id);
+      } catch (e) {}
+    }
+    return id;
   }
 
   function captureTurn(turn, assistantTag) {
@@ -365,14 +448,23 @@
     var input = findComposerInput();
     if (!input) rpcErr('HOST_ERROR', 'composer not found');
     await waitForIdle();
-    if (Ops.fillTextarea) await Ops.fillTextarea(input, text);
+    if (Ops.setNativeValue) Ops.setNativeValue(input, text);
+    else if (Ops.fillTextarea) await Ops.fillTextarea(input, text);
     else {
       input.value = text;
       input.dispatchEvent(new Event('input', { bubbles: true }));
     }
     await Ops.sleep(80);
-    var send = findSendButton();
-    if (send && !send.disabled) Ops.clickEl(send);
+    var send = await Ops.waitFor(
+      function () {
+        var btn = findSendButton();
+        return sendReady(btn) ? btn : null;
+      },
+      { timeoutMs: 3000, message: 'Qwen send disabled' }
+    ).catch(function () {
+      return findSendButton();
+    });
+    if (sendReady(send)) Ops.clickEl(send);
     else if (Ops.dispatchEnter) Ops.dispatchEnter(input);
     else rpcErr('HOST_ERROR', 'send control not found');
   }
@@ -413,13 +505,65 @@
     return out;
   }
 
-  async function loadChatFromApi(chatId) {
+  function orderedBranchMessages(messages, leafId) {
+    var byId = {};
+    var i;
+    for (i = 0; i < (messages || []).length; i++) {
+      var m = messages[i];
+      if (!m) continue;
+      var id = m.id || m.message_id || m.turn_id;
+      if (id) byId[id] = m;
+    }
+    if (leafId && byId[leafId]) {
+      var chain = [];
+      var cur = leafId;
+      var guard = 0;
+      while (cur && byId[cur] && guard++ < 5000) {
+        chain.push(byId[cur]);
+        cur = byId[cur].parentId || byId[cur].parent_id || '';
+      }
+      chain.reverse();
+      return chain;
+    }
+    var sorted = (messages || []).slice();
+    sorted.sort(function (a, b) {
+      return (Number(a.timestamp) || 0) - (Number(b.timestamp) || 0);
+    });
+    return sorted;
+  }
+
+  async function persistChatTitle(chatId, title) {
+    var name = String(title || '').trim();
+    if (!name || !chatId) return;
+    var res = await apiFetchAuth('/api/v2/chats/' + encodeURIComponent(chatId), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: name })
+    });
+    if (res.status === 401 || res.status === 403) rpcErr('UNAUTHORIZED', 'rename ' + res.status);
+    if (!res.ok) await failFromResponse(res, 'rename');
+  }
+
+  function messagesFromDom() {
+    var nodes = turnNodes();
+    var tag = roleTagFor('assistant', findModel());
+    var out = [];
+    var i;
+    for (i = 0; i < nodes.length; i++) {
+      var row = captureTurn(nodes[i], tag);
+      if (row) out.push(row);
+    }
+    return out;
+  }
+
+  async function loadChatFromApi(chatId, branchMode) {
     var lim = 80;
     var title = '';
     var model = '';
     var merged = [];
     var lastId = '';
     var page = 0;
+    var lastData = null;
     while (page < 50) {
       page += 1;
       var path =
@@ -428,10 +572,11 @@
         '?direction=up&limit=' +
         encodeURIComponent(String(lim));
       if (lastId) path += '&last_id=' + encodeURIComponent(lastId);
-      var res = await apiFetch(path);
+      var res = await apiFetchAuth(path);
       if (res.status === 404) rpcErr('NOT_FOUND', 'conversation not found: ' + chatId);
       if (!res.ok) await failFromResponse(res, 'get');
       var data = await parseJson(res);
+      lastData = data;
       if (!title && data && data.title) title = data.title;
       var chat = (data && data.chat) || {};
       var batch = chat.messages || (data && data.messages) || [];
@@ -448,6 +593,22 @@
       if (!pag.oldest_id || pag.oldest_id === lastId) break;
       lastId = pag.oldest_id;
     }
+    var branch = branchMode === 'all' ? 'all' : 'active';
+    var data = lastData || {};
+    var chat = (data && data.chat) || {};
+    var hist = chat.history || {};
+    var map = hist.messages;
+    var rows = merged;
+    if (map && typeof map === 'object' && !Array.isArray(map)) {
+      var currentId = hist.currentId || hist.current_id || hist.current_leaf_id || chat.currentId || '';
+      rows = branch === 'all' ? allMessagesFromMap(map) : orderedBranchFromMap(map, currentId);
+    } else {
+      var leaf =
+        hist.current_leaf_id ||
+        hist.currentId ||
+        (merged.length && merged[merged.length - 1] && (merged[merged.length - 1].id || merged[merged.length - 1].message_id));
+      rows = branch === 'all' ? merged : orderedBranchMessages(merged, leaf);
+    }
     var user = sessionUser();
     return {
       platform: 'qwen',
@@ -458,33 +619,42 @@
       userName: user.userName || '',
       userHandle: user.userHandle || '',
       userEmail: user.userEmail || '',
-      messages: mapApiMessages(merged, model)
+      branch: branch,
+      messages: mapApiMessages(rows, model),
+      source: 'api'
     };
   }
 
   function exportDataFromApi() {
     var chatId = currentChatId();
     if (!chatId) return Promise.resolve(null);
-    return loadChatFromApi(chatId);
+    return loadChatFromApi(chatId).catch(function (err) {
+      if (err && err.code === 'UNAUTHORIZED') {
+        var domMsgs = messagesFromDom();
+        if (!domMsgs.length) throw err;
+        var user = sessionUser();
+        return {
+          platform: 'qwen',
+          url: location.href,
+          title: findTitle(),
+          chatId: chatId,
+          model: findModel(),
+          userName: user.userName || '',
+          userHandle: user.userHandle || '',
+          userEmail: user.userEmail || '',
+          messages: domMsgs,
+          source: 'dom',
+          warnings: ['incomplete-api-token-expired']
+        };
+      }
+      throw err;
+    });
   }
 
-  async function detectCapabilities(refresh) {
+  function detectCapabilitiesFromDom() {
     var model = findModel();
-    var res = await apiFetch('/api/v2/models/');
-    if (res.status === 401 || res.status === 403) rpcErr('UNAUTHORIZED', 'models ' + res.status);
-    if (!res.ok) await failFromResponse(res, 'models');
-    var data = await parseJson(res);
-    var raw = (data && data.data) || data || [];
-    if (!Array.isArray(raw)) raw = [];
     var models = [];
-    var i;
-    for (i = 0; i < raw.length; i++) {
-      var row = raw[i];
-      if (!row) continue;
-      var id = row.id || row.name;
-      if (!id) continue;
-      models.push({ id: Ops.normalizeId ? Ops.normalizeId(id) : id, label: row.name || id, kind: 'model' });
-    }
+    if (model) models.push({ id: Ops.normalizeId ? Ops.normalizeId(model) : model, label: model, kind: 'model' });
     var thinking = document.querySelector('.qwen-thinking-selector');
     var toggles = [];
     if (thinking) toggles.push({ id: 'thinking_mode', label: labelOf(thinking) || 'thinking', kind: 'toggle' });
@@ -504,6 +674,52 @@
     };
   }
 
+  async function fetchModelsFromApi() {
+    var res = await apiFetchAuth('/api/v2/models/');
+    if (res.status === 401 || res.status === 403) rpcErr('UNAUTHORIZED', 'models ' + res.status);
+    if (!res.ok) await failFromResponse(res, 'models');
+    var data = await parseJson(res);
+    var raw = (data && data.data) || data || [];
+    if (!Array.isArray(raw)) raw = [];
+    var models = [];
+    var i;
+    for (i = 0; i < raw.length; i++) {
+      var row = raw[i];
+      if (!row) continue;
+      var id = row.id || row.name;
+      if (!id) continue;
+      models.push({ id: Ops.normalizeId ? Ops.normalizeId(id) : id, label: row.name || id, kind: 'model' });
+    }
+    return models;
+  }
+
+  async function detectCapabilities(refresh) {
+    var model = findModel();
+    var thinking = document.querySelector('.qwen-thinking-selector');
+    var toggles = [];
+    if (thinking) toggles.push({ id: 'thinking_mode', label: labelOf(thinking) || 'thinking', kind: 'toggle' });
+    try {
+      var models = await fetchModelsFromApi();
+      return {
+        platform: 'qwen',
+        projectsSupported: true,
+        models: models,
+        modes: [],
+        toggles: toggles,
+        tools: [],
+        attach: { supported: false, multiple: false, accept: [] },
+        current: {
+          model: model ? (Ops.normalizeId ? Ops.normalizeId(model) : model) : models[0] && models[0].id,
+          toggles: []
+        },
+        detectedAt: new Date().toISOString()
+      };
+    } catch (err) {
+      if (err && err.code === 'UNAUTHORIZED') return detectCapabilitiesFromDom();
+      throw err;
+    }
+  }
+
   function capabilitiesCacheKey() {
     return findModel() + '|' + document.documentElement.className;
   }
@@ -513,7 +729,7 @@
     modifier: 'qwen',
     fenceTag: 'qwen',
     exportData: exportDataFromApi,
-    exportDomFallback: false,
+    exportDomFallback: true,
     active: function () {
       if (/login|sign[_-]?in|sign[_-]?up|auth|register|forgot|password|reset/i.test(location.pathname)) return false;
       return visible(findComposerInput());
@@ -572,14 +788,15 @@
       },
       get: async function (args) {
         try {
+          var branchMode = args && args.branch === 'all' ? 'all' : 'active';
           var chatId = args && args.chatId ? String(args.chatId) : '';
           if (!chatId) {
             chatId = currentChatId();
             if (!chatId) rpcErr('BAD_REQUEST', 'chatId required');
-            var current = await loadChatFromApi(chatId);
+            var current = await loadChatFromApi(chatId, branchMode);
             return Object.assign({ url: location.href }, current);
           }
-          return await loadChatFromApi(chatId);
+          return await loadChatFromApi(chatId, branchMode);
         } catch (err) {
           hostErr(err);
         }
@@ -645,10 +862,33 @@
             { timeoutMs: 120000, message: 'Qwen chatId timeout' }
           );
           await waitForReply(before);
+          var title = '';
+          if (args && args.title != null && String(args.title).trim()) {
+            title = Ops.testTitle ? Ops.testTitle(args.title) : String(args.title).trim();
+            if (title) await persistChatTitle(chatId, title);
+          }
           return {
             platform: 'qwen',
             chatId: chatId,
-            title: findTitle(),
+            title: title || findTitle(),
+            url: chatUrl(chatId),
+            updatedAt: new Date().toISOString()
+          };
+        } catch (err) {
+          hostErr(err);
+        }
+      },
+      rename: async function (args) {
+        try {
+          var chatId = args && args.chatId ? String(args.chatId) : '';
+          var title = String((args && args.title) || '').trim();
+          if (!chatId) rpcErr('BAD_REQUEST', 'chatId required');
+          if (!title) rpcErr('BAD_REQUEST', 'title is required');
+          await persistChatTitle(chatId, title);
+          return {
+            platform: 'qwen',
+            chatId: chatId,
+            title: title,
             url: chatUrl(chatId),
             updatedAt: new Date().toISOString()
           };

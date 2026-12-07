@@ -11,6 +11,8 @@ test('resolvedSkinFromUrl maps host patterns to UI skin ids', () => {
   assert.equal(resolvedSkinFromUrl('https://grok.com/'), 'grok');
   assert.equal(resolvedSkinFromUrl('https://www.kimi.com/'), 'kimi');
   assert.equal(resolvedSkinFromUrl('https://kimi.com/chat/abc'), 'kimi');
+  assert.equal(resolvedSkinFromUrl('https://www.kimi.ai/'), 'kimi');
+  assert.equal(resolvedSkinFromUrl('https://kimi.ai/chat/abc'), 'kimi');
   assert.equal(resolvedSkinFromUrl('https://chat.z.ai/'), 'zai');
   assert.equal(resolvedSkinFromUrl('https://chat.z.ai/c/1'), 'zai');
   assert.equal(resolvedSkinFromUrl('https://agent.minimax.io/'), 'minimax');

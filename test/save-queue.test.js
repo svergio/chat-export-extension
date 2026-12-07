@@ -106,25 +106,27 @@ test('closing a queued tab drops only its jobs', async () => {
   assert.deepEqual(jobKeys(env), ['ce.job.' + b.jobId]);
 });
 
-test('folder popup: a stale or closed popup record never drops the queue', async () => {
+test('folder tab: a stale or closed folder-page record never drops the queue', async () => {
   const env = await boot({ tabs: [1], local: SEEN, noBar: true });
   const a = await env.send(saveMsg('a.md'), tabSender(1));
   assert.equal(a.reason, 'no-folder');
-  assert.equal(env.log.popups.length, 1, 'no bar in the tab -> folder popup');
-  const popup = env.log.popups[0];
-  await env.closeWindow(popup.id);
+  assert.equal(env.log.folderTabs.length, 1, 'no bar in the tab -> folder.html in same window');
+  assert.equal(env.log.popups.length, 0, 'never opens a detached chrome.windows popup');
+  const folderTab = env.log.folderTabs[0];
+  await env.closeFolderTab(folderTab.id);
   assert.equal((await env.send(bridge('folderQueue'), extSender('folder.html'))).count, 1);
 
   await env.send(bridge('folderPick', { mode: 'pick' }), tabSender(1));
-  assert.equal(env.log.popups.length, 2, 'a new popup is opened');
+  assert.equal(env.log.folderTabs.length, 1, 'a new same-window folder tab is opened');
+  assert.equal(env.log.popups.length, 0);
   assert.deepEqual(queue(env).map((e) => e.id), [a.jobId]);
   assert.equal(jobKeys(env).length, 1);
 });
 
-test('folder popup cancel drops the whole queue and tells the origin tab', async () => {
+test('folder tab cancel drops the whole queue and tells the origin tab', async () => {
   const env = await boot({ tabs: [1], local: SEEN, noBar: true });
   await env.send(saveMsg('a.md'), tabSender(1));
-  const res = await env.send(bridge('folderCancel'), extSender('folder.html', env.log.popups[0].tabs[0].id));
+  const res = await env.send(bridge('folderCancel'), extSender('folder.html', env.log.folderTabs[0].id));
   await env.settle();
   assert.equal(res.dropped, 1);
   assert.deepEqual(jobKeys(env), []);
@@ -140,14 +142,19 @@ test('quota guard: an export too big for storage.session is not queued', async (
   assert.deepEqual(queue(env), []);
 });
 
-test('two tabs without a bar: second export opens the popup, both jobs survive and drain from welcome', async () => {
+test('two tabs without a bar: second export opens a folder tab, both jobs survive and drain from welcome', async () => {
   const env = await boot({ tabs: [1, 2], noBar: true });
   const a = await env.send(saveMsg('a.md'), tabSender(1));
   const b = await env.send(saveMsg('b.md'), tabSender(2));
   assert.equal(a.reason, 'no-folder');
   assert.equal(b.reason, 'no-folder');
-  assert.equal(env.log.created.length, 1, 'welcome for the first export');
-  assert.equal(env.log.popups.length, 1, 'folder popup for the second (no bar to ping)');
+  assert.equal(
+    env.log.created.filter((u) => String(u).indexOf('welcome.html') >= 0).length,
+    1,
+    'welcome for the first export'
+  );
+  assert.equal(env.log.folderTabs.length, 1, 'folder.html tab for the second (no bar to ping)');
+  assert.equal(env.log.popups.length, 0, 'no detached folder window');
   assert.deepEqual(queue(env).map((e) => e.id), [a.jobId, b.jobId]);
 
   env.folder.state = 'granted';

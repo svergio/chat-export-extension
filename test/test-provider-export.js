@@ -70,7 +70,9 @@ test('chatgpt: active branch only, python code + output kept, internal tool call
   assert.ok(t.some((x) => x.includes('```python\nprint(6*7)\n```')), 'python code block exported');
   assert.ok(t.some((x) => x.startsWith('Output:') && x.includes('42')), 'execution output exported');
   assert.ok(!t.some((x) => x.includes('search("weather")')), 'web tool call stays internal');
-  assert.equal(d.messages.length, 200 + 4);
+  assert.ok(t.some((x) => x.includes('thinking...')), 'thoughts content_type exported');
+  // 200 synthetic turns + python/output/user/assistant + thoughts
+  assert.equal(d.messages.length, 200 + 5);
   assert.deepEqual(plain(d.warnings), []);
 });
 

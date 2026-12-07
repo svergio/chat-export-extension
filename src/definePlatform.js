@@ -2,6 +2,7 @@ const OP_HOOKS = [
   'list',
   'get',
   'create',
+  'rename',
   'delete',
   'capabilities',
   'send',
@@ -205,11 +206,16 @@ export function definePlatform(spec) {
       };
     }
   }
-  // Policy (Z.ai/MiniMax family): guardBusy runs outside platform code, so a soft
-  // upgrade/free marketing banner would surface as RATE_LIMIT even while the host
-  // still accepts sends. Downgrade soft-paywall-only banners to HOST_ERROR here;
-  // hard-limit text ("usage limit reached", "quota exceeded") still maps to RATE_LIMIT.
-  const SOFT_PAYWALL_PLATFORMS = { zai: true, minimax: true, perplexity: true };
+  // Soft Pro/upgrade CTAs: guardBusy ignores them after a successful run. If a
+  // submit hook still throws soft RATE_LIMIT, downgrade to HOST_ERROR so MCP
+  // does not treat an always-visible upsell as exhausted quota.
+  const SOFT_PAYWALL_PLATFORMS = {
+    zai: true,
+    minimax: true,
+    perplexity: true,
+    claude: true,
+    copilot: true
+  };
   if (SOFT_PAYWALL_PLATFORMS[id] && typeof Ops.isSoftPaywallOnly === 'function') {
     for (const name of SUBMIT_HOOKS) {
       const wrapped = ops[name];
@@ -217,7 +223,8 @@ export function definePlatform(spec) {
       ops[name] = function (args, ctx) {
         return Promise.resolve(wrapped(args, ctx)).catch(function (err) {
           if (
-            err && err.code === 'RATE_LIMIT' &&
+            err &&
+            err.code === 'RATE_LIMIT' &&
             Ops.isSoftPaywallOnly(err.details && err.details.banner)
           ) {
             throw new CE.RpcError(
@@ -247,6 +254,10 @@ export function definePlatform(spec) {
   CE.platforms[id] = { id: id, getData: getData, chatId: currentChatId, ops: ops };
 
   function mount() {
+    if (typeof CE.runtimeAlive === 'function' && !CE.runtimeAlive()) {
+      if (typeof CE.teardownContentUi === 'function') CE.teardownContentUi();
+      return;
+    }
     if (typeof CE.isPlatformEnabled === 'function' && !CE.isPlatformEnabled(id)) {
       removeBar(CE, id);
       return;
@@ -256,11 +267,12 @@ export function definePlatform(spec) {
     if (!found || !found.el) return;
 
     const existing = document.querySelector('[' + CE.BAR_ATTR + '="' + id + '"]');
-    const sameVer = existing && existing.getAttribute('data-chat-export-v') === CE.EXT_VERSION;
+    const boot = String(CE.BOOT_GEN || '');
+    const sameBoot = existing && existing.getAttribute('data-chat-export-boot') === boot;
     const existingOk =
-      existing && existing.isConnected && sameVer && found.el.contains(existing) && isRendered(existing);
+      existing && existing.isConnected && sameBoot && found.el.contains(existing) && isRendered(existing);
     if (existingOk) return;
-    if (existing && existing.isConnected && sameVer && document.querySelector('[data-chat-export-menu="' + id + '"]')) return;
+    if (existing && existing.isConnected && sameBoot && document.querySelector('[data-chat-export-menu="' + id + '"]')) return;
     if (existing) removeBar(CE, id);
 
     const nativeFrom = found.nativeFrom || null;

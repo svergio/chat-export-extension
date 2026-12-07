@@ -1578,7 +1578,9 @@
       if (host === "perplexity.ai" || host === "www.perplexity.ai" || host.endsWith(".perplexity.ai")) {
         return "perplexity";
       }
-      if (host === "kimi.com" || host === "www.kimi.com" || host.endsWith(".kimi.com")) return "kimi";
+      if (host === "kimi.ai" || host === "www.kimi.ai" || host.endsWith(".kimi.ai") || host === "kimi.com" || host === "www.kimi.com" || host.endsWith(".kimi.com")) {
+        return "kimi";
+      }
       if (host === "chat.z.ai" || host.endsWith(".z.ai")) return "zai";
       if (host === "agent.minimax.io") return "minimax";
       if (host === "janitorai.com" || host === "www.janitorai.com" || host.endsWith(".janitorai.com")) {
@@ -1633,6 +1635,48 @@
     return resolvedSkinFromUrl(url);
   }
 
+  // src/folder/store.js
+  var DB_NAME = "chat-export-fs-ext";
+  var STORE = "handles";
+  var KEY = "default";
+  function openDb() {
+    return new Promise(function(resolve, reject) {
+      const req = indexedDB.open(DB_NAME, 1);
+      req.onupgradeneeded = function() {
+        if (!req.result.objectStoreNames.contains(STORE)) req.result.createObjectStore(STORE);
+      };
+      req.onsuccess = function() {
+        resolve(req.result);
+      };
+      req.onerror = function() {
+        reject(req.error);
+      };
+    });
+  }
+  function tx(mode, fn) {
+    return openDb().then(function(db) {
+      return new Promise(function(resolve, reject) {
+        const t3 = db.transaction(STORE, mode);
+        const req = fn(t3.objectStore(STORE));
+        t3.oncomplete = function() {
+          db.close();
+          resolve(req && req.result);
+        };
+        t3.onerror = t3.onabort = function() {
+          db.close();
+          reject(t3.error);
+        };
+      });
+    });
+  }
+  function loadHandle() {
+    return tx("readonly", function(s3) {
+      return s3.get(KEY);
+    }).then(function(h3) {
+      return h3 || null;
+    });
+  }
+
   // src/popup/gateway-ui.js
   function gatewayFieldsDisabled(serverOn) {
     return !!serverOn;
@@ -1678,10 +1722,21 @@
   }
   function sendBridge(action, extra) {
     return new Promise(function(resolve) {
-      chrome.runtime.sendMessage(Object.assign({ type: "ce-bridge", action }, extra || {}), function(res) {
-        void chrome.runtime.lastError;
-        resolve(res || { ok: false });
-      });
+      try {
+        if (!chrome.runtime || !chrome.runtime.id || !chrome.runtime.sendMessage) {
+          resolve({ ok: false, reason: "no-runtime" });
+          return;
+        }
+        chrome.runtime.sendMessage(Object.assign({ type: "ce-bridge", action }, extra || {}), function(res) {
+          try {
+            void chrome.runtime.lastError;
+          } catch (eLast) {
+          }
+          resolve(res || { ok: false });
+        });
+      } catch (eSend) {
+        resolve({ ok: false, reason: "no-runtime" });
+      }
     });
   }
   function usePrefersDark() {
@@ -2185,7 +2240,49 @@
       setFormatMenuOpen(which && String(which).indexOf("fmt:") === 0 ? String(which).slice(4) : null);
     }
     async function onFolderPick(mode) {
-      await sendBridge("folderPick", { mode });
+      if (busy) return;
+      setBusy(true);
+      try {
+        if (mode === "grant") {
+          try {
+            const handle = await loadHandle();
+            if (handle) {
+              const perm = await handle.requestPermission({ mode: "readwrite" });
+              if (perm === "granted") {
+                await sendBridge("folderPicked", { allQueued: true });
+                await refreshFolderStatus();
+                return;
+              }
+            }
+          } catch (e3) {
+            if (e3 && e3.name === "AbortError") return;
+          }
+        }
+        const pageTab = await chrome.tabs.getCurrent().catch(function() {
+          return null;
+        });
+        if (pageTab && typeof showDirectoryPicker === "function") {
+          try {
+            const handle = await showDirectoryPicker({
+              mode: "readwrite",
+              id: "chat-export",
+              startIn: "downloads"
+            });
+            const perm = await handle.requestPermission({ mode: "readwrite" });
+            if (perm !== "granted") throw new DOMException("permission " + perm, "NotAllowedError");
+            const res = await sendBridge("folderStore", { handle });
+            if (res && res.ok) {
+              await refreshFolderStatus();
+              return;
+            }
+          } catch (e3) {
+            if (e3 && e3.name === "AbortError") return;
+          }
+        }
+        await sendBridge("folderPick", { mode });
+      } finally {
+        setBusy(false);
+      }
     }
     async function onFolderForget() {
       const res = await sendBridge("folderForget");

@@ -197,14 +197,15 @@ test('guardBusy ignores stale banners and maps new ones to retryable codes', asy
   );
 
   page('<main></main>');
-  await assert.rejects(
-    guardBusy(async () => {
+  // Soft upgrade CTA after a successful op must not fail the call.
+  assert.deepEqual(
+    await guardBusy(async () => {
       const t = document.createElement('button');
       t.textContent = 'Upgrade to Pro';
       document.querySelector('main').appendChild(t);
       return { chatId: 'x' };
     }),
-    (err) => err.code === 'RATE_LIMIT' && err.details.kind === 'paywall' && err.details.retryable === false
+    { chatId: 'x' }
   );
 
   page('');

@@ -6,8 +6,6 @@
 
   var Ops = CE.Ops || {};
   var capsCache = { key: '', data: null };
-  var gatewayCache = { listPath: '', deletePath: '', probed: false };
-
   function rpcErr(code, message, details) {
     throw new CE.RpcError(code, message, details);
   }
@@ -87,6 +85,12 @@
     return best;
   }
 
+  function sendControlEnabled(send) {
+    if (!send) return false;
+    if (send.disabled) return false;
+    return !send.classList.contains('disabled') && send.getAttribute('aria-disabled') !== 'true';
+  }
+
   function findModelChip(scope) {
     var root = scope || document;
     var chip = root.querySelector('.current-model');
@@ -127,7 +131,9 @@
     var left = action && action.querySelector('.left-area');
     var model = findModelChip(right || action) || findModelChip(document);
     var send = findSendButton();
-    var voice = right && right.querySelector('.voice-input-controls');
+    var voice =
+      right &&
+      (right.querySelector('.voice-input-controls') || right.querySelector('.mic-button'));
     var toolkit = findToolkitButton(left || action) || findToolkitButton(document);
     var before = null;
     if (right) {
@@ -253,11 +259,21 @@
     return [];
   }
 
+  var turnKeySeq = 0;
+
   function turnKey(el, i) {
     if (!el) return 'n' + i;
+    var stamped = el.getAttribute('data-ce-turn-id');
+    if (stamped) return stamped;
     var role = roleOfTurn(el);
-    var text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80);
-    return (role === 'user' ? 'u:' : 'a:') + text || 'n' + i;
+    var id = el.getAttribute('data-message-id') || el.id || '';
+    if (!id) {
+      id = (role === 'user' ? 'u:' : 'a:') + 'ce-' + i + '-' + String(++turnKeySeq);
+      try {
+        el.setAttribute('data-ce-turn-id', id);
+      } catch (e) {}
+    }
+    return id;
   }
 
   function roleOfTurn(turn) {
@@ -277,17 +293,46 @@
   function captureTurn(turn, assistantTag) {
     try {
       var role = roleOfTurn(turn);
-      var body =
-        turn.querySelector('.markdown-body, [class*="markdown"], [class*="segment-content"], [class*="message-content"]') ||
-        turn;
       var text = '';
+      var linkRoot = turn;
       if (role === 'user') {
-        text = (body.innerText || body.textContent || '').trim();
+        var ub = turn.querySelector('.user-content') || turn;
+        text = (ub.innerText || ub.textContent || '').trim();
+        linkRoot = ub;
       } else {
-        try {
-          text = CE.htmlToMarkdown(body);
-        } catch (e) {
-          text = (body.innerText || body.textContent || '').trim();
+        var parts = [];
+        var tools = turn.querySelectorAll('.toolcall-flow');
+        var ti;
+        for (ti = 0; ti < tools.length; ti++) {
+          if (tools[ti].closest('.speech-button')) continue;
+          var tt = (tools[ti].innerText || tools[ti].textContent || '').replace(/\s+/g, ' ').trim();
+          if (tt) parts.push(tt);
+        }
+        var mdNodes = turn.querySelectorAll(
+          '.segment-content-box > .markdown-container > .markdown, .segment-content-box .markdown, div.markdown'
+        );
+        var mi;
+        for (mi = 0; mi < mdNodes.length; mi++) {
+          if (mdNodes[mi].closest('.speech-button')) continue;
+          var chunk = '';
+          try {
+            chunk = CE.htmlToMarkdown(mdNodes[mi]);
+          } catch (e) {
+            chunk = (mdNodes[mi].innerText || mdNodes[mi].textContent || '').trim();
+          }
+          if (chunk) parts.push(chunk);
+        }
+        if (!parts.length) {
+          var body =
+            turn.querySelector('.markdown-body, [class*="segment-content"], [class*="message-content"]') || turn;
+          try {
+            text = CE.htmlToMarkdown(body);
+          } catch (e2) {
+            text = (body.innerText || body.textContent || '').trim();
+          }
+        } else {
+          text = parts.join('\n\n').trim();
+          linkRoot = turn;
         }
       }
       if (!text) return null;
@@ -295,7 +340,7 @@
         role: role,
         roleTag: role === 'user' ? 'user' : assistantTag || 'kimi',
         text: text,
-        links: CE.collectLinks ? CE.collectLinks(body) : []
+        links: CE.collectLinks ? CE.collectLinks(linkRoot) : []
       };
     } catch (err) {
       console.error('[chat-export]', err);
@@ -349,7 +394,7 @@
     }
     await Ops.sleep(80);
     var send = findSendButton();
-    if (send && !send.disabled) {
+    if (send && sendControlEnabled(send)) {
       if (Ops.clickEl) Ops.clickEl(send);
       else send.click();
       return;
@@ -472,15 +517,45 @@
     return null;
   }
 
+  var CHAT_SVC = '/apiv2/kimi.gateway.chat.v1.ChatService';
+
+  function bearerToken() {
+    try {
+      var raw = localStorage.getItem('access_token');
+      if (!raw) return '';
+      raw = String(raw).trim();
+      if (raw.charAt(0) === '"' && raw.charAt(raw.length - 1) === '"') {
+        try {
+          return String(JSON.parse(raw) || '').trim();
+        } catch (e) {
+          return raw.slice(1, -1).trim();
+        }
+      }
+      try {
+        var parsed = JSON.parse(raw);
+        if (typeof parsed === 'string') return parsed.trim();
+        if (parsed && (parsed.token || parsed.accessToken || parsed.value)) {
+          return String(parsed.token || parsed.accessToken || parsed.value).trim();
+        }
+      } catch (e2) {}
+      return raw;
+    } catch (e3) {
+      return '';
+    }
+  }
+
   async function apiFetch(path, opts) {
     opts = opts || {};
+    var headers = Object.assign(
+      { Accept: 'application/json', 'Content-Type': 'application/json' },
+      opts.headers || {}
+    );
+    var token = bearerToken();
+    if (token) headers.Authorization = 'Bearer ' + token;
     return fetch(path, {
       method: opts.method || 'POST',
       credentials: 'include',
-      headers: Object.assign(
-        { Accept: 'application/json', 'Content-Type': 'application/json' },
-        opts.headers || {}
-      ),
+      headers: headers,
       body: opts.body != null ? opts.body : '{}'
     });
   }
@@ -504,69 +579,186 @@
       title: row.name || row.title || '',
       url: id ? chatUrl(id) : location.origin + '/',
       updatedAt: Ops.toIso
-        ? Ops.toIso(row.updated_at || row.updatedAt || row.mtime || row.last_modified)
-        : row.updated_at || null,
-      createdAt: Ops.toIso ? Ops.toIso(row.created_at || row.createdAt) : row.created_at || null
+        ? Ops.toIso(row.updateTime || row.updated_at || row.updatedAt || row.mtime || row.last_modified)
+        : row.updateTime || row.updated_at || null,
+      createdAt: Ops.toIso
+        ? Ops.toIso(row.createTime || row.created_at || row.createdAt)
+        : row.createTime || row.created_at || null
     };
   }
 
-  var LIST_PATHS = [
-    '/apiv2/kimi.gateway.chat.ChatService/List',
-    '/apiv2/kimi.gateway.chat.ChatService/ListChats',
-    '/apiv2/kimi.gateway.chat.ChatService/ChatList'
-  ];
+  function kimiRole(role) {
+    var r = String(role || '').toLowerCase();
+    if (r.indexOf('user') >= 0) return 'user';
+    if (r.indexOf('assistant') >= 0 || r.indexOf('bot') >= 0) return 'assistant';
+    return '';
+  }
 
-  var DELETE_PATHS = [
-    '/apiv2/kimi.gateway.chat.ChatService/Delete',
-    '/apiv2/kimi.gateway.chat.ChatService/DeleteChat',
-    '/apiv2/kimi.gateway.chat.ChatService/Remove'
-  ];
+  function kimiBlockText(block) {
+    if (!block) return '';
+    if (block.text && block.text.content) return String(block.text.content).trim();
+    if (block.think) {
+      var think = String(block.think.content || '').trim();
+      var summary = String(block.think.summary || '').trim();
+      if (summary && think) return summary + '\n\n' + think;
+      return summary || think;
+    }
+    if (block.tool && block.tool.contents) {
+      var lines = [];
+      var contents = block.tool.contents || [];
+      var ci;
+      for (ci = 0; ci < contents.length; ci++) {
+        var cell = contents[ci] || {};
+        var sr = cell.searchResult || cell.webOpenUrl || cell;
+        var base = sr.base || sr;
+        var url = base.url || cell.url || '';
+        var title = base.title || base.siteName || url;
+        if (url) lines.push('- [' + title + '](' + url + ')');
+      }
+      return lines.join('\n');
+    }
+    return '';
+  }
 
-  async function probeGateway() {
-    if (gatewayCache.probed) return gatewayCache;
-    gatewayCache.probed = true;
+  function mapKimiApiMessage(msg, model) {
+    var role = kimiRole(msg.role);
+    if (!role) return null;
+    var blocks = msg.blocks || [];
+    var parts = [];
+    var thinkParts = [];
+    var sources = [];
+    var bi;
+    for (bi = 0; bi < blocks.length; bi++) {
+      if (blocks[bi] && blocks[bi].think) {
+        var th = kimiBlockText(blocks[bi]);
+        if (th) thinkParts.push(th);
+        continue;
+      }
+      var chunk = kimiBlockText(blocks[bi]);
+      if (chunk) parts.push(chunk);
+    }
+    var refs = (msg.refs && msg.refs.searchChunks) || [];
+    for (bi = 0; bi < refs.length; bi++) {
+      var base = (refs[bi].base || refs[bi]) || {};
+      if (base.url) sources.push({ title: base.title || base.url, url: base.url });
+    }
+    if (role === 'user') {
+      var ut = parts.join('\n\n').trim();
+      if (!ut) return null;
+      return { role: 'user', roleTag: 'user', text: ut, links: [] };
+    }
+    var text = parts.join('\n\n').trim();
+    if (thinkParts.length) {
+      text = (
+        text
+          ? '### Thinking\n\n' + thinkParts.join('\n\n') + '\n\n' + text
+          : '### Thinking\n\n' + thinkParts.join('\n\n')
+      ).trim();
+    }
+    if (!text) return null;
+    var row = {
+      role: 'assistant',
+      roleTag: CE.modelFenceTag ? CE.modelFenceTag(model, 'kimi') : 'kimi',
+      text: text,
+      links: []
+    };
+    if (thinkParts.length) row.thinkingChars = thinkParts.join('\n\n').length;
+    if (sources.length && CE.dedupeSources) row.sources = CE.dedupeSources(sources);
+    return row;
+  }
+
+  function orderedKimiMessages(messages) {
+    var list = (messages || []).slice();
+    if (!list.length) return [];
+    var byId = {};
+    var hasChild = {};
     var i;
-    for (i = 0; i < LIST_PATHS.length; i++) {
-      try {
-        var res = await apiFetch(LIST_PATHS[i], { body: JSON.stringify({ limit: 1 }) });
-        if (res.status === 401 || res.status === 403) {
-          gatewayCache.listPath = LIST_PATHS[i];
-          return gatewayCache;
-        }
-        if (res.ok) {
-          gatewayCache.listPath = LIST_PATHS[i];
-          break;
-        }
-      } catch (e) {}
+    for (i = 0; i < list.length; i++) {
+      if (list[i] && list[i].id) byId[list[i].id] = list[i];
     }
-    for (i = 0; i < DELETE_PATHS.length; i++) {
-      gatewayCache.deletePath = DELETE_PATHS[i];
-      break;
+    for (i = 0; i < list.length; i++) {
+      var pid = list[i].parentId || list[i].parent_id || '';
+      if (pid) hasChild[pid] = true;
     }
-    return gatewayCache;
+    var leaf = null;
+    for (i = list.length - 1; i >= 0; i--) {
+      if (!hasChild[list[i].id]) {
+        leaf = list[i];
+        break;
+      }
+    }
+    if (!leaf) return list;
+    var chain = [];
+    var cur = leaf.id;
+    var guard = 0;
+    while (cur && byId[cur] && guard++ < 5000) {
+      chain.push(byId[cur]);
+      cur = byId[cur].parentId || byId[cur].parent_id || '';
+    }
+    chain.reverse();
+    return chain.length ? chain : list;
+  }
+
+  async function loadChatFromApi(chatId) {
+    var res = await apiFetch(CHAT_SVC + '/ListMessages', {
+      body: JSON.stringify({ chat_id: chatId, page_size: Math.max(80, 20) })
+    });
+    if (res.status === 401 || res.status === 403) rpcErr('UNAUTHORIZED', 'get ' + res.status);
+    if (res.status === 404) rpcErr('NOT_FOUND', 'conversation not found: ' + chatId);
+    if (!res.ok) return null;
+    var json = await res.json();
+    var title = '';
+    var model = findModel();
+    try {
+      var metaRes = await apiFetch(CHAT_SVC + '/GetChat', { body: JSON.stringify({ chat_id: chatId }) });
+      if (metaRes.ok) {
+        var meta = await metaRes.json();
+        var chat = meta.chat || meta;
+        title = chat.name || chat.title || '';
+        model =
+          (chat.lastRequest && chat.lastRequest.options && chat.lastRequest.options.model) || chat.model || model;
+      }
+    } catch (eMeta) {}
+    var ordered = orderedKimiMessages(json.messages || []);
+    var out = [];
+    var i;
+    for (i = 0; i < ordered.length; i++) {
+      var row = mapKimiApiMessage(ordered[i], model);
+      if (row) out.push(row);
+    }
+    if (!out.length) return null;
+    return exportPayload(chatId, out, { title: title, model: model, source: 'api' });
   }
 
   async function listFromApi(args) {
-    await probeGateway();
-    if (!gatewayCache.listPath) return null;
     var limit = Ops.clampLimit ? Ops.clampLimit(args && args.limit) : 20;
-    var res = await apiFetch(gatewayCache.listPath, {
-      body: JSON.stringify({ limit: Math.max(limit, 20) })
-    });
-    if (res.status === 401 || res.status === 403) rpcErr('UNAUTHORIZED', 'list ' + res.status);
-    if (!res.ok) return null;
-    var json = await res.json();
-    var raw = parseGatewayRows(json);
+    var pageSize = Math.max(limit, 20);
+    var pageToken = args && args.cursor ? String(args.cursor) : '';
     var items = [];
-    var i;
-    for (i = 0; i < raw.length && items.length < limit; i++) {
-      if (!raw[i]) continue;
-      var chat = toChat(raw[i]);
-      if (!chat.chatId) continue;
-      if (Ops.matchQuery && !Ops.matchQuery(chat.title, args && args.query)) continue;
-      items.push(chat);
+    var nextCursor = null;
+    var pages = 0;
+    while (items.length < limit && pages < 25) {
+      pages += 1;
+      var body = { page_size: pageSize };
+      if (pageToken) body.page_token = pageToken;
+      var res = await apiFetch(CHAT_SVC + '/ListChats', { body: JSON.stringify(body) });
+      if (res.status === 401 || res.status === 403) rpcErr('UNAUTHORIZED', 'list ' + res.status);
+      if (!res.ok) return items.length ? { items: items, nextCursor: nextCursor } : null;
+      var json = await res.json();
+      var raw = json.chats || parseGatewayRows(json);
+      var i;
+      for (i = 0; i < raw.length && items.length < limit; i++) {
+        if (!raw[i]) continue;
+        var chat = toChat(raw[i]);
+        if (!chat.chatId) continue;
+        if (Ops.matchQuery && !Ops.matchQuery(chat.title, args && args.query)) continue;
+        items.push(chat);
+      }
+      pageToken = json.nextPageToken || json.next_page_token || '';
+      if (!pageToken || !raw.length) break;
+      nextCursor = pageToken;
     }
-    return { items: items, nextCursor: null };
+    return { items: items.slice(0, limit), nextCursor: items.length >= limit ? nextCursor : null };
   }
 
   function messagesFromDom() {
@@ -582,18 +774,20 @@
     return out;
   }
 
-  function exportPayload(chatId, messages) {
+  function exportPayload(chatId, messages, extra) {
+    extra = extra || {};
     var user = sessionUser();
     return {
       platform: 'kimi',
       url: chatId === currentChatId() ? location.href : chatUrl(chatId),
-      title: findTitle(),
+      title: extra.title || findTitle(),
       chatId: chatId,
-      model: findModel(),
+      model: extra.model || findModel(),
       userName: user.userName || '',
       userHandle: user.userHandle || '',
       userEmail: user.userEmail || '',
-      messages: messages || []
+      messages: messages || [],
+      source: extra.source || 'dom'
     };
   }
 
@@ -602,7 +796,19 @@
     if (!chatId) return null;
     var messages = messagesFromDom();
     if (!messages.length) return null;
-    return exportPayload(chatId, messages);
+    return exportPayload(chatId, messages, { source: 'dom' });
+  }
+
+  async function exportDataFromApi() {
+    var chatId = currentChatId();
+    if (!chatId) return null;
+    try {
+      var fromApi = await loadChatFromApi(chatId);
+      if (fromApi && fromApi.messages && fromApi.messages.length) return fromApi;
+    } catch (e) {
+      if (e && e.code === 'UNAUTHORIZED') throw e;
+    }
+    return exportDataFromDom();
   }
 
   async function getFromDom(chatId) {
@@ -617,21 +823,11 @@
   }
 
   async function deleteViaApi(chatId) {
-    await probeGateway();
-    if (!gatewayCache.deletePath) return false;
-    var bodies = [
-      JSON.stringify({ id: chatId }),
-      JSON.stringify({ chat_id: chatId }),
-      JSON.stringify({ chatId: chatId }),
-      JSON.stringify({ ids: [chatId] })
-    ];
-    var i;
-    for (i = 0; i < bodies.length; i++) {
-      var res = await apiFetch(gatewayCache.deletePath, { body: bodies[i] });
-      if (res.status === 401 || res.status === 403) rpcErr('UNAUTHORIZED', 'delete ' + res.status);
-      if (res.status === 404) continue;
-      if (res.ok) return true;
-    }
+    var res = await apiFetch(CHAT_SVC + '/DeleteChat', {
+      body: JSON.stringify({ chat_id: chatId })
+    });
+    if (res.status === 401 || res.status === 403) rpcErr('UNAUTHORIZED', 'delete ' + res.status);
+    if (res.ok) return true;
     return false;
   }
 
@@ -730,7 +926,7 @@
     id: 'kimi',
     modifier: 'kimi',
     fenceTag: 'kimi',
-    exportData: exportDataFromDom,
+    exportData: exportDataFromApi,
     active: active,
     composer: findComposerToolbar,
     chatId: currentChatId,
@@ -775,7 +971,7 @@
           if (!chatId) {
             chatId = currentChatId();
             if (!chatId) rpcErr('BAD_REQUEST', 'chatId required');
-            var live = await exportDataFromDom();
+            var live = await exportDataFromApi();
             if (live && live.messages && live.messages.length) {
               return Object.assign({ url: location.href }, live);
             }
@@ -784,6 +980,13 @@
               return Object.assign({ platform: 'kimi', url: location.href, chatId: chatId }, page || {});
             }
             return exportPayload(chatId, messagesFromDom());
+          }
+          try {
+            var remote = await loadChatFromApi(chatId);
+            if (remote && remote.messages && remote.messages.length) return remote;
+          } catch (apiErr) {
+            if (apiErr && apiErr.code === 'UNAUTHORIZED') throw apiErr;
+            if (apiErr && apiErr.code === 'NOT_FOUND') throw apiErr;
           }
           return await getFromDom(chatId);
         } catch (err) {

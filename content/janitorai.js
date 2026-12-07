@@ -477,11 +477,20 @@
     return [];
   }
 
+  var turnKeySeq = 0;
+
   function turnKey(el, i) {
     if (!el) return 'n' + i;
+    var stamped = el.getAttribute('data-ce-turn-id');
+    if (stamped) return stamped;
     var id = el.getAttribute('data-message-id') || el.id || '';
-    var text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80);
-    return (id || text || 'n' + i);
+    if (!id) {
+      id = 'ce-' + i + '-' + String(++turnKeySeq);
+      try {
+        el.setAttribute('data-ce-turn-id', id);
+      } catch (e) {}
+    }
+    return id;
   }
 
   function captureTurn(turn, assistantTag) {
@@ -726,13 +735,15 @@
     return false;
   }
 
-  function payloadFromGet(data, chatId, opts) {
+  function payloadFromGet(data, chatId, opts, branchMode) {
     opts = opts || {};
     var chat = (data && data.chat) || {};
     var character = (data && data.character) || {};
-    var messages = dropSwipeVariants(
-      chronologicalMessages((data && data.chatMessages) || (data && data.chat_messages) || chat.messages || [])
+    var rawMessages = chronologicalMessages(
+      (data && data.chatMessages) || (data && data.chat_messages) || chat.messages || []
     );
+    var messages = branchMode === 'all' ? rawMessages : dropSwipeVariants(rawMessages);
+    var branch = branchMode === 'all' ? 'all' : 'active';
     var title =
       String(chat.title || chat.name || character.name || character.char_name || findTitle() || 'chat').trim() ||
       'chat';
@@ -760,6 +771,7 @@
       context: contextFrom(data, chat, character, persona),
       warnings: warnings,
       notes: notes,
+      branch: branch,
       messages: mapApiMessages(messages)
     };
   }
@@ -770,8 +782,8 @@
     return readJson(res, 'get');
   }
 
-  async function loadChatFromApi(chatId, opts) {
-    return payloadFromGet(await fetchChat(chatId), chatId, opts);
+  async function loadChatFromApi(chatId, opts, branchMode) {
+    return payloadFromGet(await fetchChat(chatId), chatId, opts, branchMode);
   }
 
   var GENERATION_WAIT_MS = 20000;
@@ -1062,13 +1074,14 @@
       },
       get: async function (args) {
         try {
+          var branchMode = args && args.branch === 'all' ? 'all' : 'active';
           var chatId = args && args.chatId ? String(args.chatId) : '';
           if (!chatId) {
             chatId = currentChatId();
             if (!chatId) rpcErr('BAD_REQUEST', 'chatId required');
           }
           var isOpen = chatId === currentChatId();
-          var payload = await loadChatFromApi(chatId, { generating: isOpen && isStreaming() });
+          var payload = await loadChatFromApi(chatId, { generating: isOpen && isStreaming() }, branchMode);
           if (isOpen) payload.url = location.href;
           return payload;
         } catch (err) {

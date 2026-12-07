@@ -2,12 +2,43 @@
   'use strict';
 
   var BAR_ATTR = 'data-chat-export-bar';
+  // Unique per content-script injection. Version alone is not enough: reloading the
+  // same build leaves zombie scripts that fight the new injection over the bar.
+  var BOOT_GEN = (Number(global.__chatExportBootGen) || 0) + 1;
+  global.__chatExportBootGen = BOOT_GEN;
+  var contentObservers = [];
+  var contentTornDown = false;
 
   function runtimeAlive() {
     try {
-      return !!(global.chrome && chrome.runtime && chrome.runtime.id);
+      // No chrome.runtime → not an extension page / unit DOM harness: allow UI.
+      // chrome.runtime without .id → extension was reloaded; content script is a zombie.
+      if (!global.chrome || !global.chrome.runtime) return true;
+      return !!global.chrome.runtime.id;
     } catch (e) {
       return false;
+    }
+  }
+
+  function teardownContentUi() {
+    if (contentTornDown) return;
+    contentTornDown = true;
+    for (var i = 0; i < contentObservers.length; i++) {
+      try {
+        contentObservers[i].disconnect();
+      } catch (eObs) {}
+    }
+    contentObservers = [];
+    var boot = String(BOOT_GEN);
+    var nodes = document.querySelectorAll('[' + BAR_ATTR + '], [data-ce-host], [data-chat-export-menu]');
+    for (var j = 0; j < nodes.length; j++) {
+      var el = nodes[j];
+      if (el.getAttribute('data-chat-export-boot') !== boot) continue;
+      var host = el.parentElement;
+      el.remove();
+      if (host && host.getAttribute('data-ce-host') && !host.querySelector('[' + BAR_ATTR + ']')) {
+        host.remove();
+      }
     }
   }
 
@@ -501,6 +532,25 @@
       var tag = el.tagName.toLowerCase();
 
       if (tag === 'script' || tag === 'style' || tag === 'noscript' || tag === 'svg') {
+        return '';
+      }
+
+      var className = typeof el.className === 'string' ? el.className : '';
+      if (/\bkatex\b/i.test(className) || el.classList && el.classList.contains('katex')) {
+        var ann =
+          el.querySelector('annotation[encoding="application/x-tex"]') ||
+          el.querySelector('annotation[encoding="application/x-latex"]');
+        var tex = ann ? String(ann.textContent || '').trim() : '';
+        if (tex) {
+          var display =
+            /\bkatex-display\b/i.test(className) ||
+            (el.classList && el.classList.contains('katex-display')) ||
+            !!(el.closest && el.closest('.katex-display'));
+          return display ? '\n\n$$' + tex + '$$\n\n' : '$' + tex + '$';
+        }
+        return '';
+      }
+      if (/\bkatex-html\b/i.test(className) || (el.classList && el.classList.contains('katex-html'))) {
         return '';
       }
 
@@ -2351,14 +2401,20 @@
     var scheduled = false;
     function run() {
       scheduled = false;
+      if (contentTornDown || !runtimeAlive()) {
+        teardownContentUi();
+        return;
+      }
       callback();
     }
     function kick() {
+      if (contentTornDown) return;
       if (scheduled) return;
       scheduled = true;
       requestAnimationFrame(run);
     }
     var mo = new MutationObserver(kick);
+    contentObservers.push(mo);
     mo.observe(document.documentElement, { childList: true, subtree: true });
     kick();
     return mo;
@@ -2366,7 +2422,9 @@
 
   global.ChatExport = {
     EXT_VERSION: EXT_VERSION,
+    BOOT_GEN: BOOT_GEN,
     BAR_ATTR: BAR_ATTR,
+    teardownContentUi: teardownContentUi,
     FORMAT_IDS: FORMAT_IDS,
     FORMAT_LABEL: FORMAT_LABEL,
     absUrl: absUrl,

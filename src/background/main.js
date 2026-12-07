@@ -6,7 +6,8 @@ import {
   commitSavedSettings,
   ensureLocalKey,
   rotateLocalKey,
-  reconnectBridge
+  reconnectBridge,
+  reinjectOpenProviderTabs
 } from './bridge.js';
 import { getBridgeStatus, loadStored, saveSettings, normalizeSettings, hasTosConsent, hasFaqConsent } from '../settings.js';
 import { toolbarKindFromUrl } from '../hostSkin.js';
@@ -74,6 +75,8 @@ chrome.runtime.onInstalled.addListener(function (details) {
   // trigger — first export with no folder — lives in save.js deferToRegrant).
   // Existing users updating get the flag silently and never see the page.
   onInstalledWelcome(details).catch(function () {});
+  // Reload/update leaves open provider tabs with dead content scripts; reinject fresh ones.
+  reinjectOpenProviderTabs().catch(function () {});
 });
 
 chrome.runtime.onStartup.addListener(function () {

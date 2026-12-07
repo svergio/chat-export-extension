@@ -33,7 +33,9 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PROBES = join(ROOT, 'scripts', 'cdt-probes');
 const MANIFEST = JSON.parse(readFileSync(join(ROOT, 'manifest.json'), 'utf8'));
 const EXT_VERSION = MANIFEST.version;
-const EXT_ID = process.env.CE_EXT_ID || 'hhfiadhandpdamghcphoffmnldokgmec';
+const DEFAULT_EXT_ID = 'hhfiadhandpdamghcphoffmnldokgmec';
+/** Resolved once pages are listed (env CE_EXT_ID wins; else live SW / extension page). */
+let EXT_ID = process.env.CE_EXT_ID || DEFAULT_EXT_ID;
 const CDT = process.env.CHROME_DEVTOOLS_BIN || 'chrome-devtools';
 const FOLDER_DIR =
   process.env.CE_FOLDER_DIR || join(process.env.HOME || '', 'Downloads', 'Тестовая', 'Гитахаб');
@@ -109,7 +111,7 @@ const PROVIDERS = [
   { id: 'qwen', hostRe: /chat\.qwen\.ai/i, start: 'https://chat.qwen.ai/' },
   { id: 'deepseek', hostRe: /chat\.deepseek\.com/i, start: 'https://chat.deepseek.com/' },
   { id: 'perplexity', hostRe: /perplexity\.ai/i, start: 'https://www.perplexity.ai/' },
-  { id: 'kimi', hostRe: /kimi\.com/i, start: 'https://www.kimi.com/' },
+  { id: 'kimi', hostRe: /kimi\.(com|ai)/i, start: 'https://www.kimi.ai/' },
   { id: 'zai', hostRe: /chat\.z\.ai/i, start: 'https://chat.z.ai/' },
   { id: 'minimax', hostRe: /minimax\.io/i, start: 'https://agent.minimax.io/' },
   { id: 'janitorai', hostRe: /janitorai\.com/i, start: 'https://janitorai.com/' }
@@ -342,11 +344,12 @@ function sleep(ms) {
 
 function evalSource(pageId, sourcePath) {
   const filePath = join(OUT_DIR, `o-${pageId}-${Date.now()}-${Math.random().toString(16).slice(2)}.json`);
+  // CLI takes function as a positional (not --sourcePath): pass probe body inline.
+  const fnBody = readFileSync(sourcePath, 'utf8');
   const raw = cdt(
     [
       'evaluate_script',
-      '--sourcePath',
-      sourcePath,
+      fnBody,
       '--pageId',
       String(pageId),
       '--filePath',
@@ -373,8 +376,83 @@ function evalInline(pageId, js) {
   return evalSource(pageId, p);
 }
 
+function extIdFromUrl(url) {
+  const m = String(url || '').match(/chrome-extension:\/\/([a-z]{32})\b/i);
+  return m ? m[1].toLowerCase() : null;
+}
+
+function collectExtIdsFromList(lp) {
+  const ids = [];
+  for (const s of lp.sw || []) {
+    const id = extIdFromUrl(s.url);
+    if (id) ids.push(id);
+  }
+  for (const p of [...(lp.extensionPages || []), ...(lp.allPages || []), ...(lp.pages || [])]) {
+    const id = extIdFromUrl(p.url);
+    if (id) ids.push(id);
+  }
+  return [...new Set(ids)];
+}
+
+function probeExtName(swId) {
+  const p = join(OUT_DIR, `ext-name-${swId}-${Date.now()}.js`);
+  writeFileSync(
+    p,
+    `() => {
+  try {
+    const m = chrome.runtime.getManifest();
+    return { ok: true, name: m && m.name, version: m && m.version, id: chrome.runtime.id };
+  } catch (e) {
+    return { ok: false, error: String(e && e.message ? e.message : e) };
+  }
+}`
+  );
+  const filePath = join(OUT_DIR, `o-ext-name-${swId}.json`);
+  return evalSwOnce(swId, p, filePath);
+}
+
+function resolveExtId(lp) {
+  if (process.env.CE_EXT_ID) {
+    EXT_ID = process.env.CE_EXT_ID;
+    return EXT_ID;
+  }
+  const pages = lp || listPages();
+  const sws = (pages.sw || []).slice().reverse();
+  const chatExport = [];
+  const other = [];
+  for (const s of sws) {
+    if (!s || !s.id) continue;
+    const id = extIdFromUrl(s.url);
+    if (!id) continue;
+    const info = probeExtName(s.id);
+    if (info && info.ok && /chat\s*export/i.test(String(info.name || ''))) {
+      chatExport.push(id);
+    } else if (id) {
+      other.push(id);
+    }
+  }
+  // Prefer live Chat Export SW; fall back to URL-collected ids / default.
+  if (chatExport.length) {
+    const CWS_EXT_ID = 'ecnkhadaajiodlaoflkjjnaclhloejgg';
+    // Prefer local/unpacked over Chrome Web Store when both are loaded.
+    EXT_ID =
+      chatExport.find((id) => id === DEFAULT_EXT_ID) ||
+      chatExport.find((id) => id !== CWS_EXT_ID) ||
+      chatExport[0];
+    return EXT_ID;
+  }
+  const ids = collectExtIdsFromList(pages);
+  if (ids.includes(DEFAULT_EXT_ID)) {
+    EXT_ID = DEFAULT_EXT_ID;
+    return EXT_ID;
+  }
+  EXT_ID = ids[0] || other[0] || DEFAULT_EXT_ID;
+  return EXT_ID;
+}
+
 function findExtSwCandidates() {
   const lp = listPages();
+  if (!process.env.CE_EXT_ID) resolveExtId(lp);
   const all = (lp.sw || []).filter((s) => (s.url || '').includes(EXT_ID));
   // Reloads leave stale SW ids; newest id is usually the live worker.
   return all.slice().reverse();
@@ -386,11 +464,11 @@ function findExtSw() {
 }
 
 function evalSwOnce(swId, sourcePath, filePath) {
+  const fnBody = readFileSync(sourcePath, 'utf8');
   const raw = cdt(
     [
       'evaluate_script',
-      '--sourcePath',
-      sourcePath,
+      fnBody,
       '--serviceWorkerId',
       String(swId),
       '--filePath',
@@ -694,11 +772,25 @@ function ensureProvider(provider) {
 }
 
 function ensurePopup() {
+  if (!process.env.CE_EXT_ID) resolveExtId();
   const match = (p) => /popup\.html/i.test(p.url || '') && (p.url || '').includes(EXT_ID);
   let page = listPages().allPages.find(match);
   if (page) return page;
-  cdt(['new_page', `chrome-extension://${EXT_ID}/popup.html`], { allowFail: true });
-  for (let i = 0; i < 12; i++) {
+  // chrome-extension:// new_page is often blocked; open via SW tabs.create instead.
+  const sw = findExtSw();
+  if (sw && sw.id) {
+    evalSw(
+      sw.id,
+      `async () => {
+  const url = chrome.runtime.getURL('popup.html');
+  const tab = await chrome.tabs.create({ url, active: false });
+  return { ok: true, tabId: tab && tab.id, url };
+}`
+    );
+  } else {
+    cdt(['new_page', `chrome-extension://${EXT_ID}/popup.html`], { allowFail: true });
+  }
+  for (let i = 0; i < 16; i++) {
     sleep(400);
     page = listPages().allPages.find(match);
     if (page) return page;
@@ -996,7 +1088,7 @@ function downloadAssertToast(pageId, id) {
   return row;
 }
 
-/** 2nd mode: folderPick rebind → folder.html (native pick = M1–M3 manual). */
+/** 2nd mode: folderPick rebind → folder.html same-window tab (native pick = M1–M3 manual). */
 function runFolderPickRebind(id) {
   const popup = ensurePopup();
   if (!popup) {
@@ -2532,14 +2624,15 @@ function writeReport() {
 }
 
 function main() {
-  console.log(
-    `CDT gate ${EXT_VERSION} sections=[${[...sections].join(',')}] full=${args.full ? 'yes' : 'no'} seed=${args.seed}`
-  );
   const lp = listPages();
-  if (!lp.pages.length && !lp.extensionPages.length) {
+  if (!lp.pages.length && !lp.extensionPages.length && !(lp.sw || []).length) {
     console.error('No CDT pages. chrome-devtools start --autoConnect --categoryExtensions');
     process.exit(2);
   }
+  resolveExtId(lp);
+  console.log(
+    `CDT gate ${EXT_VERSION} ext=${EXT_ID} sections=[${[...sections].join(',')}] full=${args.full ? 'yes' : 'no'} seed=${args.seed}`
+  );
 
   if (sections.has('styles')) runStylesSample();
   if (sections.has('ui-random') || sections.has('buttons')) runUiRandomSection();

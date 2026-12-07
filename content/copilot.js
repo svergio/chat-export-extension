@@ -215,8 +215,71 @@
     return chain.reverse();
   }
 
-  function mapApiMessages(messages) {
+  function childrenByParentMessage(messages) {
+    var kids = {};
+    var i;
+    for (i = 0; i < (messages || []).length; i++) {
+      var m = messages[i];
+      if (!m || !m.id) continue;
+      var parent = m.parentMessageID || 'root';
+      if (!kids[parent]) kids[parent] = [];
+      kids[parent].push(m);
+    }
+    return kids;
+  }
+
+  function mapApiMessagesAll(messages) {
+    var byId = {};
+    var i;
+    for (i = 0; i < (messages || []).length; i++) {
+      if (messages[i] && messages[i].id) byId[messages[i].id] = messages[i];
+    }
+    var kids = childrenByParentMessage(messages);
     var out = [];
+    var seen = {};
+    function walk(parentId, branchIdx) {
+      var list = kids[parentId] || (parentId === 'root' ? kids[''] || [] : []);
+      var j;
+      for (j = 0; j < list.length; j++) {
+        var m = list[j];
+        if (!m.id || seen[m.id]) continue;
+        seen[m.id] = true;
+        var role = String(m.role || '').toLowerCase();
+        if (role === 'user' || role === 'assistant') {
+          var text = typeof m.content === 'string' ? m.content.trim() : '';
+          if (!text && Array.isArray(m.content)) {
+            text = m.content
+              .map(function (p) {
+                if (typeof p === 'string') return p;
+                if (p && typeof p.text === 'string') return p.text;
+                return '';
+              })
+              .join('\n\n')
+              .trim();
+          }
+          var extra = referencesText(m);
+          if (extra) text = text ? text + '\n\n' + extra : extra;
+          if (text) {
+            if (branchIdx > 0) text = '[branch ' + (branchIdx + 1) + ']\n\n' + text;
+            out.push({
+              role: role,
+              roleTag: roleTagFor(role, m.model || ''),
+              text: text,
+              links: []
+            });
+          }
+        }
+        walk(m.id, list.length > 1 ? j : branchIdx);
+      }
+    }
+    walk('root', 0);
+    if (!out.length) return mapApiMessages(messages);
+    return out;
+  }
+
+  function mapApiMessages(messages, branchMode) {
+    var out = [];
+    if (branchMode === 'all') return mapApiMessagesAll(messages);
     var branch = activeBranch(messages);
     for (var i = 0; i < branch.length; i++) {
       var m = branch[i];
@@ -247,9 +310,10 @@
     return out;
   }
 
-  function chatPayloadFromApi(data, chatId) {
+  function chatPayloadFromApi(data, chatId, branchMode) {
     var thread = (data && data.thread) || {};
     var userMeta = document.querySelector('meta[name="user-login"]');
+    var branch = branchMode === 'all' ? 'all' : 'active';
     return {
       platform: 'copilot',
       url: chatUrl(chatId),
@@ -259,8 +323,30 @@
       userName: (userMeta && userMeta.content) || '',
       userHandle: (userMeta && userMeta.content) || '',
       userEmail: '',
-      messages: mapApiMessages((data && data.messages) || [])
+      branch: branch,
+      messages: mapApiMessages((data && data.messages) || [], branch)
     };
+  }
+
+  async function patchThreadTitle(chatId, title) {
+    var name = String(title || '').trim();
+    if (!name || !chatId) return;
+    var body = JSON.stringify({ generate: false, name: name });
+    var attempt;
+    for (attempt = 0; attempt < 2; attempt++) {
+      var res = await apiFetch('/github/chat/threads/' + encodeURIComponent(chatId) + '/name', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: body,
+        tryNextHostOn404: true
+      });
+      if (res.status >= 200 && res.status < 300) return;
+      if (attempt === 0) await Ops.sleep(450);
+    }
+    if (!(res.status >= 200 && res.status < 300)) {
+      var t = await res.text();
+      rpcErr('HOST_ERROR', 'rename ' + res.status + ' ' + t.slice(0, 120));
+    }
   }
 
   async function tryFetchThreadPayload(chatId, opts) {
@@ -281,7 +367,7 @@
       rpcErr('HOST_ERROR', 'messages ' + res.status + ' ' + t.slice(0, 160));
     }
     var data = await res.json();
-    var payload = chatPayloadFromApi(data, chatId);
+    var payload = chatPayloadFromApi(data, chatId, opts.branchMode);
     if (!payload.messages.length) return null;
     return payload;
   }
@@ -500,6 +586,39 @@
     var n = el;
     while (n && n.parentElement !== parent) n = n.parentElement;
     return n && n.parentElement === parent ? n : null;
+  }
+
+  function isFlexish(el) {
+    if (!el) return false;
+    try {
+      var d = window.getComputedStyle(el).display;
+      return d === 'flex' || d === 'inline-flex';
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function slotHasGeometry(el) {
+    if (!el) return false;
+    var r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+
+  function findComposerActionRow(form) {
+    var attach = form.querySelector('button[data-testid="attachment-menu-button"]');
+    var modelBtn = findModelButton(form);
+    var candidates = [];
+    if (attach && isFlexish(attach.parentElement)) candidates.push({ el: attach.parentElement, attach: attach, modelBtn: modelBtn });
+    if (modelBtn && isFlexish(modelBtn.parentElement)) {
+      candidates.push({ el: modelBtn.parentElement, attach: attach, modelBtn: modelBtn });
+    }
+    var actions = form.querySelector('[class*="actions"]');
+    if (actions && isFlexish(actions)) candidates.push({ el: actions, attach: attach, modelBtn: modelBtn });
+    var i;
+    for (i = 0; i < candidates.length; i++) {
+      if (slotHasGeometry(candidates[i].el)) return candidates[i];
+    }
+    return null;
   }
 
   function findChatTextarea() {
@@ -1152,26 +1271,46 @@
         (ask && ask.parentElement) ||
         form;
       var extra = toolbar.querySelector('[class*="extra"]');
+      var mountEl = extra;
+      if (extra && !slotHasGeometry(extra)) {
+        var row = findComposerActionRow(form);
+        if (row) mountEl = row.el;
+      }
       // Square Primer icon chips live in extra (repos / attach); our chips join the
       // same flex row and copy the attach chip class (32x32). Layout in styles/copilot.css.
-      if (extra) {
-        var iconChip = attach || extra.querySelector('button[class*="IconButton"]') || ask;
+      if (mountEl) {
+        var iconChip =
+          attach ||
+          (mountEl === extra && extra.querySelector('button[class*="IconButton"]')) ||
+          ask;
         var textChip = findModelButton(form) || findModeSelectButton(form) || ask;
         var afterChip =
-          wrapChildOf(extra, iconChip) ||
+          wrapChildOf(mountEl, iconChip) ||
+          wrapChildOf(mountEl, attach) ||
+          wrapChildOf(mountEl, textChip) ||
           (function () {
-            var btns = extra.querySelectorAll('button');
-            return btns.length ? wrapChildOf(extra, btns[btns.length - 1]) : null;
+            var btns = mountEl.querySelectorAll('button');
+            return btns.length ? wrapChildOf(mountEl, btns[btns.length - 1]) : null;
           })();
         return {
-          el: extra,
+          el: mountEl,
           insertAfter: afterChip,
           beforeChild: null,
           nativeFrom: textChip || iconChip,
-          nativeIconFrom: iconChip
+          nativeIconFrom: iconChip || attach || ask
         };
       }
       var actions = toolbar.querySelector('[class*="actions"]');
+      var fallback = findComposerActionRow(form);
+      if (fallback) {
+        return {
+          el: fallback.el,
+          insertAfter: wrapChildOf(fallback.el, fallback.attach) || wrapChildOf(fallback.el, fallback.modelBtn),
+          beforeChild: null,
+          nativeFrom: fallback.modelBtn || fallback.attach || ask,
+          nativeIconFrom: fallback.attach || ask
+        };
+      }
       return {
         el: toolbar,
         insertAfter: wrapChildOf(toolbar, ask),
@@ -1319,10 +1458,11 @@
       },
       get: async function (args, ctx) {
         try {
+          var branchMode = args && args.branch === 'all' ? 'all' : 'active';
           var chatId = args && args.chatId ? String(args.chatId) : currentChatId();
           if (!chatId) rpcErr('BAD_REQUEST', 'chatId required');
           try {
-            var fromApi = await tryFetchThreadPayload(chatId, { notFoundIsError: true });
+            var fromApi = await tryFetchThreadPayload(chatId, { notFoundIsError: true, branchMode: branchMode });
             if (fromApi) return fromApi;
           } catch (apiErr) {
             if (apiErr && apiErr.code === 'NOT_FOUND') throw apiErr;
@@ -1346,7 +1486,8 @@
             },
             { timeoutMs: 20000, message: 'Copilot navigate timeout' }
           );
-          var afterNav = await tryFetchThreadPayload(chatId, { notFoundIsError: true }).catch(function (e) {
+          var afterNav = await tryFetchThreadPayload(chatId, { notFoundIsError: true, branchMode: branchMode }).catch(
+            function (e) {
             if (e && e.code === 'NOT_FOUND') throw e;
             return null;
           });
@@ -1530,6 +1671,7 @@
             known,
             hasFiles ? Math.max(deadline, Date.now() + 15000) : Math.max(deadline, Date.now() + 8000)
           );
+          if (title) await patchThreadTitle(chatId, title);
           var result = {
             platform: 'copilot',
             chatId: chatId,
@@ -1539,6 +1681,24 @@
           };
           if (applied && Object.keys(applied).length) result.applied = applied;
           return result;
+        } catch (err) {
+          hostErr(err);
+        }
+      },
+      rename: async function (args) {
+        try {
+          var chatId = args && args.chatId ? String(args.chatId) : '';
+          var title = String((args && args.title) || '').trim();
+          if (!chatId) rpcErr('BAD_REQUEST', 'chatId required');
+          if (!title) rpcErr('BAD_REQUEST', 'title is required');
+          await patchThreadTitle(chatId, title);
+          return {
+            platform: 'copilot',
+            chatId: chatId,
+            title: title,
+            url: chatUrl(chatId),
+            updatedAt: new Date().toISOString()
+          };
         } catch (err) {
           hostErr(err);
         }

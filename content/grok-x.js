@@ -41,23 +41,36 @@
     );
   }
 
+  function findComposerEditable(root) {
+    if (!root) return null;
+    var rich =
+      root.querySelector('[contenteditable="true"][role="textbox"]') ||
+      root.querySelector('div[contenteditable="true"]');
+    if (rich && visible(rich)) return rich;
+    var list = root.querySelectorAll('textarea');
+    var i;
+    for (i = 0; i < list.length; i++) {
+      var ta = list[i];
+      if (!visible(ta)) continue;
+      var ph = (ta.getAttribute('placeholder') || '').toLowerCase();
+      if (/задай|ask|question|вопрос|anything/i.test(ph) || ph) return ta;
+    }
+    for (i = 0; i < list.length; i++) {
+      if (visible(list[i])) return list[i];
+    }
+    return rich || list[0] || null;
+  }
+
   function activeRoot() {
     var drawer = findDrawer();
-    if (drawer && drawer.querySelector('textarea')) return drawer;
+    if (drawer && findComposerEditable(drawer)) return drawer;
     var full = findFullRoot();
-    if (full && full.querySelector('textarea')) return full;
+    if (full && findComposerEditable(full)) return full;
     return drawer || full;
   }
 
   function findComposerTextarea(root) {
-    if (!root) return null;
-    var list = root.querySelectorAll('textarea');
-    for (var i = 0; i < list.length; i++) {
-      var ta = list[i];
-      var ph = (ta.getAttribute('placeholder') || '').toLowerCase();
-      if (/задай|ask|question|вопрос|anything/i.test(ph) || ph) return ta;
-    }
-    return list[0] || null;
+    return findComposerEditable(root);
   }
 
   function findModeChip(root) {
@@ -290,12 +303,23 @@
     return turns;
   }
 
-  function turnKey(el, i) {
+  var ceTurnSeq = 0;
+
+  function stableTurnKey(el, i) {
     if (!el) return 'n' + i;
-    var id = el.id;
-    if (id) return id;
-    var t = (el.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 96);
-    return (hasCopy(el) ? 'a:' : isQuoteCard(el) ? 'q:' : 'u:') + (t || 'n' + i);
+    if (el.id) return el.id;
+    var tid = el.getAttribute('data-ce-turn-id');
+    if (!tid) {
+      tid = String(++ceTurnSeq);
+      try {
+        el.setAttribute('data-ce-turn-id', tid);
+      } catch (e) {}
+    }
+    return tid;
+  }
+
+  function turnKey(el, i) {
+    return stableTurnKey(el, i);
   }
 
   function dropXChrome(items) {
@@ -322,8 +346,8 @@
     t = t.replace(/^\s*Think(?:ing)?\s*/i, '');
     t = t.replace(/\n?\s*\d+\s*веб-страниц?\s*$/i, '');
     t = t.replace(/\n?\s*\d+\s*web pages?\s*$/i, '');
-    t = t.replace(/\n?\s*Копировать текст[\s\S]*$/i, '');
-    t = t.replace(/\n?\s*Copy text[\s\S]*$/i, '');
+    t = t.replace(/\n?\s*Копировать текст\s*$/i, '');
+    t = t.replace(/\n?\s*Copy text\s*$/i, '');
     return t.replace(/\s+$/g, '').trim();
   }
 
@@ -490,7 +514,9 @@
   };
   var DELETE_RE = /удалить|delete/i;
   var HISTORY_RE = /^(История|History)/i;
-  var SEND_RE = /send|отправ|submit|grok something|спроси|ask grok|ask anything|что-нибудь/i;
+  var SEND_RE =
+    /send|отправ|submit|grok something|спроси|ask grok|ask anything|что-нибудь|\bспросите\b/i;
+  var NEW_CHAT_RE = /^(Новый чат|New chat)$/i;
   var GROK_MODE_MENU_SKIP = /grok\.com|перейти/i;
   var MORE_SELECTOR =
     'button[aria-haspopup="menu"], button[aria-label*="more" i], button[aria-label*="ещ" i], button[aria-label*="действ" i], button[aria-label*="actions" i]';
@@ -631,6 +657,10 @@
     if (!item) return null;
     var sender = String(item.sender_type || '');
     var text = String(item.message || '').replace(/\s+\n/g, '\n').trim();
+    var trace = String(item.thinking_trace || '').trim();
+    if (trace) {
+      text = ('> **Thinking:** ' + trace + (text ? '\n\n' + text : '')).trim();
+    }
     if (sender === 'Agent') {
       if (!text) return null;
       text = stripAssistantChrome(text);
@@ -832,7 +862,11 @@
     var byAria =
       document.querySelector('button[aria-label*="Спросите" i]') ||
       document.querySelector('button[aria-label*="Ask Grok" i]') ||
-      document.querySelector('button[aria-label*="Ask anything" i]');
+      document.querySelector('button[aria-label*="Ask anything" i]') ||
+      document.querySelector('button[aria-label="Send" i]') ||
+      document.querySelector('button[aria-label="Отправить" i]') ||
+      document.querySelector('button[aria-label*="Send" i]') ||
+      document.querySelector('button[aria-label*="Отправить" i]');
     if (byAria && visible(byAria) && !byAria.closest('[data-chat-export-bar]')) {
       if (!byAria.disabled && byAria.getAttribute('aria-disabled') !== 'true') return byAria;
     }
@@ -1106,17 +1140,134 @@
     });
   }
 
+  function composerDraftText(input) {
+    if (!input) return '';
+    if (input.isContentEditable) return String((input.innerText || input.textContent) || '').trim();
+    return String(input.value || '').trim();
+  }
+
+  function composerEmpty(input) {
+    input = input || composerInput();
+    return !composerDraftText(input);
+  }
+
+  function findNewChatButton() {
+    var nodes = document.querySelectorAll('button, [role="button"], a');
+    var i;
+    for (i = 0; i < nodes.length; i++) {
+      if (!visible(nodes[i]) || nodes[i].closest('[data-chat-export-bar]')) continue;
+      var aria = (nodes[i].getAttribute('aria-label') || '').trim();
+      var text = (nodes[i].textContent || '').replace(/\s+/g, ' ').trim();
+      if (NEW_CHAT_RE.test(aria) || NEW_CHAT_RE.test(text)) return nodes[i];
+    }
+    return null;
+  }
+
+  async function closeHistoryDialogs() {
+    var dialogs = document.querySelectorAll('[role="dialog"]');
+    var i;
+    for (i = 0; i < dialogs.length; i++) {
+      var dialog = dialogs[i];
+      if (!visible(dialog)) continue;
+      var closeBtn =
+        dialog.querySelector('button[aria-label*="Close" i]') ||
+        dialog.querySelector('button[aria-label*="Закрыть" i]') ||
+        dialog.querySelector('[data-testid="app-bar-close"]');
+      if (closeBtn) {
+        Ops.clickEl(closeBtn);
+        try {
+          await Ops.waitFor(
+            function () {
+              return !dialog.isConnected || !visible(dialog) ? true : null;
+            },
+            { timeoutMs: 2000, message: 'dialog close' }
+          );
+        } catch (e) {}
+      }
+    }
+  }
+
   async function ensureNewChat() {
+    await ensureGrokPage();
+    var attempt;
+    for (attempt = 0; attempt < 2; attempt++) {
+      if (isGrokPath() && !chatIdFromUrl() && composerInput() && composerEmpty()) return;
+      await closeHistoryDialogs();
+      var neu = findNewChatButton();
+      if (neu) {
+        Ops.clickEl(neu);
+        try {
+          await Ops.waitFor(
+            function () {
+              return isGrokPath() && !chatIdFromUrl() && composerInput() && composerEmpty() ? true : null;
+            },
+            { timeoutMs: 12000, message: 'Grok X new chat timeout' }
+          );
+          return;
+        } catch (e) {}
+      }
+      if (isGrokPath() && !chatIdFromUrl() && composerInput()) {
+        var cur = composerInput();
+        if (cur && composerDraftText(cur) && Ops.setNativeValue) {
+          Ops.setNativeValue(cur, '');
+          await Ops.sleep(100);
+          if (composerEmpty(cur)) return;
+        }
+      }
+      if (attempt > 0) break;
+      Ops.softNavigate(GROK_PATH);
+      await Ops.waitFor(
+        function () {
+          return isGrokPath() && !chatIdFromUrl() && composerInput() ? true : null;
+        },
+        { timeoutMs: 25000, message: 'Grok X new chat timeout' }
+      ).catch(function () {
+        failNav('Grok X new chat timeout');
+      });
+    }
     if (isGrokPath() && !chatIdFromUrl() && composerInput()) return;
-    Ops.softNavigate(GROK_PATH);
-    await Ops.waitFor(
-      function () {
-        return isGrokPath() && !chatIdFromUrl() && composerInput() ? true : null;
-      },
-      { timeoutMs: 25000, message: 'Grok X new chat timeout' }
-    ).catch(function () {
-      failNav('Grok X new chat timeout');
-    });
+    failNav('Grok X new chat timeout');
+  }
+
+  function fillComposerInput(input, body) {
+    if (input && input.isContentEditable && Ops.fillRichComposer) Ops.fillRichComposer(input, body);
+    else if (Ops.setNativeValue) Ops.setNativeValue(input, body);
+    else Ops.fillEditable(input, body);
+  }
+
+  function sendButtonActive(btn) {
+    return !!(btn && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true' && visible(btn));
+  }
+
+  async function waitActiveSendButton(input, timeoutMs) {
+    var end = Date.now() + (timeoutMs || 3000);
+    while (Date.now() < end) {
+      var send = findSendButton(input);
+      if (sendButtonActive(send)) return send;
+      await Ops.sleep(100);
+    }
+    return findSendButton(input);
+  }
+
+  function dispatchEnterOnInput(input) {
+    if (!input) return;
+    if (Ops.dispatchEnter) {
+      Ops.dispatchEnter(input);
+      return;
+    }
+    var view = window;
+    var init = {
+      key: 'Enter',
+      code: 'Enter',
+      keyCode: 13,
+      which: 13,
+      bubbles: true,
+      cancelable: true,
+      view: view
+    };
+    input.dispatchEvent(new KeyboardEvent('keydown', init));
+    input.dispatchEvent(new KeyboardEvent('keypress', init));
+    input.dispatchEvent(new KeyboardEvent('keyup', init));
   }
 
   async function submitComposerText(text) {
@@ -1128,25 +1279,33 @@
       }
     );
     var turnsBefore = turnCount();
-    Ops.fillEditable(input, body);
+    fillComposerInput(input, body);
     await Ops.sleep(200);
-    var send = findSendButton(input);
-    if (!send) {
-      await Ops.sleep(150);
-      send = findSendButton(input);
+    var send = await waitActiveSendButton(input, 3000);
+    var isDone = function () {
+      if (isGenerating()) return true;
+      if (turnCount() > turnsBefore) return true;
+      if (chatIdFromUrl()) return true;
+      return null;
+    };
+    if (sendButtonActive(send)) {
+      await Ops.ensureComposerSubmitted({
+        send: send,
+        input: input,
+        timeoutMs: 12000,
+        message: 'Grok X submit failed',
+        isDone: isDone
+      });
+    } else {
+      dispatchEnterOnInput(input);
+      await Ops.ensureComposerSubmitted({
+        send: null,
+        input: input,
+        timeoutMs: 12000,
+        message: 'Grok X submit failed',
+        isDone: isDone
+      });
     }
-    await Ops.ensureComposerSubmitted({
-      send: send,
-      input: input,
-      timeoutMs: 12000,
-      message: 'Grok X submit failed',
-      isDone: function () {
-        if (isGenerating()) return true;
-        if (turnCount() > turnsBefore) return true;
-        if (chatIdFromUrl()) return true;
-        return null;
-      }
-    });
     return turnsBefore;
   }
 
@@ -1422,6 +1581,7 @@
       },
       get: async function (args, ctx) {
         try {
+          var branchMode = args && args.branch === 'all' ? 'all' : 'active';
           var chatId = args && args.chatId ? String(args.chatId) : '';
           if (!chatId) {
             var exported = await exportDataFromApi();
@@ -1438,7 +1598,8 @@
             }
           }
           try {
-            return await getChatPayloadFromApi(chatId);
+            var payload = await getChatPayloadFromApi(chatId);
+            return Object.assign({ branch: branchMode }, payload);
           } catch (apiErr) {
             if (apiErr && apiErr.code === 'NOT_FOUND') throw apiErr;
             if (apiErr && apiErr.code === 'UNAUTHORIZED') throw apiErr;

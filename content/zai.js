@@ -325,15 +325,28 @@
     return out;
   }
 
+  var turnKeySeq = 0;
+
   function turnKey(el, i) {
     if (!el) return 'n' + i;
+    var stamped = el.getAttribute('data-ce-turn-id');
+    if (stamped) return stamped;
     var cls = String(el.className || '');
     var m = cls.match(/message-([0-9a-f-]{8,})/i);
     if (m) return m[1];
-    if (el.classList && el.classList.contains('user-message')) {
-      return 'u:' + (el.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    var id = el.getAttribute('data-message-id') || el.id || '';
+    if (!id) {
+      id =
+        (el.classList && el.classList.contains('user-message') ? 'u:' : 'a:') +
+        'ce-' +
+        i +
+        '-' +
+        String(++turnKeySeq);
+      try {
+        el.setAttribute('data-ce-turn-id', id);
+      } catch (e) {}
     }
-    return 'n' + i;
+    return id;
   }
 
   function captureTurn(turn, assistantTag) {
@@ -489,6 +502,43 @@
     return n;
   }
 
+  function messageTextFromApi(m) {
+    if (!m) return '';
+    var reasoning = String(m.reasoning_content || '').trim();
+    var parts = [];
+    var blocks = m.content_blocks || m.contentBlocks;
+    if (Array.isArray(blocks)) {
+      var bi;
+      for (bi = 0; bi < blocks.length; bi++) {
+        var b = blocks[bi] || {};
+        var typ = String(b.type || '').toLowerCase();
+        var chunk = String(b.text || b.content || '').trim();
+        if (!chunk) continue;
+        if (typ === 'thinking' || typ === 'reasoning') {
+          reasoning = (reasoning + '\n' + chunk).trim();
+          continue;
+        }
+        parts.push(chunk);
+      }
+    }
+    if (Array.isArray(m.content)) {
+      var ci;
+      for (ci = 0; ci < m.content.length; ci++) {
+        var piece = m.content[ci];
+        if (typeof piece === 'string' && piece.trim()) parts.push(piece.trim());
+        else if (piece && piece.text) parts.push(String(piece.text).trim());
+      }
+    }
+    var text = parts.join('\n\n').trim();
+    if (!text) text = String(m.content || '').trim();
+    if (reasoning) {
+      text = (
+        text ? '> **Thinking:**\n\n' + reasoning + '\n\n' + text : '> **Thinking:**\n\n' + reasoning
+      ).trim();
+    }
+    return text;
+  }
+
   function mapApiMessages(branch, fallbackModel) {
     var out = [];
     var userDom = null;
@@ -505,7 +555,7 @@
         fallbackModel ||
         '';
       if (role === 'user') {
-        var ut = String(m.content || '').trim();
+        var ut = messageTextFromApi(m);
         if (!ut) {
           if (!userDom) userDom = domUserTextsInOrder();
           if (userDomIdx < userDom.length) {
@@ -516,7 +566,7 @@
         out.push({ role: 'user', roleTag: 'user', text: ut, links: [] });
         continue;
       }
-      var text = String(m.content || '').trim();
+      var text = messageTextFromApi(m);
       if (!text) text = domAssistantText(m.id);
       if (!text) continue;
       var thinkingChars = 0;
@@ -594,9 +644,44 @@
     return null;
   }
 
+  async function newestChatIdFromList(prevId) {
+    try {
+      var res = await apiFetch('/api/v1/chats/?page=1');
+      if (!res.ok) return '';
+      var json = await res.json();
+      var rows = (json && json.data) || json || [];
+      if (!Array.isArray(rows)) rows = [];
+      var i;
+      for (i = 0; i < rows.length; i++) {
+        var id = rows[i] && (rows[i].id || rows[i].chatId);
+        if (id && String(id) !== String(prevId || '')) return String(id);
+      }
+    } catch (e) {}
+    return '';
+  }
+
+  async function persistChatTitle(chatId, title, opts) {
+    var name = String(title || '').trim();
+    if (!name || !chatId) return;
+    opts = opts || {};
+    // Create-time title is best-effort when the harness has no token yet.
+    if (!accessToken()) {
+      if (opts.required) requireToken();
+      return;
+    }
+    var res = await apiFetch('/api/v1/chats/' + encodeURIComponent(chatId), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat: { title: name } })
+    });
+    if (res.status === 401 || res.status === 403) rpcErr('UNAUTHORIZED', 'rename ' + res.status);
+    if (!res.ok) await failFromResponse(res, 'rename');
+  }
+
   async function ensureNewChat() {
     if (!currentChatId() && visible(findComposerInput())) return;
     var neu =
+      document.querySelector('#new-chat-button') ||
       document.querySelector('button[aria-label="New Chat"]') ||
       document.querySelector('a[aria-label="New Chat"]') ||
       document.querySelector('button[aria-label*="New chat" i]');
@@ -797,6 +882,7 @@
 
   async function loadChatPayload(chatId, opts) {
     opts = opts || {};
+    var i;
     requireToken();
     var res = await apiFetch('/api/v1/chats/' + encodeURIComponent(chatId));
     if (res.status === 404) rpcErr('NOT_FOUND', 'conversation not found: ' + chatId);
@@ -807,7 +893,43 @@
     var messagesMap = history.messages || {};
     var currentId = history.currentId || history.current_id || '';
     var branch = orderedBranch(messagesMap, currentId);
+    if (!branch.length && messagesMap && typeof messagesMap === 'object') {
+      branch = orderedBranch(messagesMap, currentId || Object.keys(messagesMap).pop());
+    }
     var model = (chat.models && chat.models[0]) || findModel() || '';
+    var missingIds = [];
+    for (i = 0; i < branch.length; i++) {
+      if (!messageTextFromApi(branch[i]) && branch[i] && branch[i].id) missingIds.push(branch[i].id);
+    }
+    if (missingIds.length) {
+      try {
+        var batchRes = await apiFetch('/api/v1/chats/' + encodeURIComponent(chatId) + '/messages/batch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ids: missingIds })
+        });
+        if (batchRes.ok) {
+          var batchJson = await batchRes.json();
+          var hydrated = batchJson.messages || batchJson.data || [];
+          if (!Array.isArray(hydrated) && hydrated && typeof hydrated === 'object') {
+            hydrated = Object.keys(hydrated).map(function (k) {
+              return hydrated[k];
+            });
+          }
+          var byId = {};
+          var hi;
+          for (hi = 0; hi < hydrated.length; hi++) {
+            if (hydrated[hi] && hydrated[hi].id) {
+              byId[hydrated[hi].id] = hydrated[hi];
+              if (messagesMap && !Array.isArray(messagesMap)) messagesMap[hydrated[hi].id] = hydrated[hi];
+            }
+          }
+          for (i = 0; i < branch.length; i++) {
+            if (branch[i].id && byId[branch[i].id]) branch[i] = Object.assign({}, branch[i], byId[branch[i].id]);
+          }
+        }
+      } catch (eBatch) {}
+    }
     var mapped = mapApiMessages(branch, model);
     var missingAssistant = false;
     var i;
@@ -1077,6 +1199,7 @@
           var tap = tapNewChatFetch();
           try {
             await submitComposer(text);
+            var prevId = currentChatId();
             var chatId = await Ops.waitFor(
               function () {
                 var id = currentChatId() || tap.state.id;
@@ -1084,10 +1207,19 @@
               },
               { timeoutMs: waitTimeoutMs(args, 120000), message: 'Z.ai chatId timeout' }
             );
+            if (!currentChatId()) {
+              var fromList = await newestChatIdFromList(prevId);
+              if (fromList) chatId = fromList;
+            }
+            var title = '';
+            if (args && args.title != null && String(args.title).trim()) {
+              title = Ops.testTitle ? Ops.testTitle(args.title) : String(args.title).trim();
+              if (title) await persistChatTitle(chatId, title);
+            }
             return {
               platform: 'zai',
               chatId: chatId,
-              title: findTitle(),
+              title: title || findTitle(),
               url: chatUrl(chatId),
               updatedAt: new Date().toISOString()
             };
@@ -1096,6 +1228,24 @@
           }
         } catch (err) {
           hostErr(throwGateAwareTimeout(err));
+        }
+      },
+      rename: async function (args) {
+        try {
+          var chatId = args && args.chatId ? String(args.chatId) : '';
+          var title = String((args && args.title) || '').trim();
+          if (!chatId) rpcErr('BAD_REQUEST', 'chatId required');
+          if (!title) rpcErr('BAD_REQUEST', 'title is required');
+          await persistChatTitle(chatId, title, { required: true });
+          return {
+            platform: 'zai',
+            chatId: chatId,
+            title: title,
+            url: chatUrl(chatId),
+            updatedAt: new Date().toISOString()
+          };
+        } catch (err) {
+          hostErr(err);
         }
       },
       delete: async function (args) {

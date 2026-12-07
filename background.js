@@ -308,6 +308,7 @@
   var CONTENT_PING_TYPE = "chat-export-ping";
   var MUTATING_OPS = {
     "chats.create": true,
+    "chats.rename": true,
     "chats.send": true,
     "chats.delete": true,
     "chats.ask_selection": true,
@@ -315,6 +316,7 @@
   };
   var CREATE_OPS = {
     "chats.create": true,
+    "chats.rename": true,
     "chats.send": true,
     "chats.ask_selection": true,
     "chats.side_ask": true
@@ -338,7 +340,7 @@
     qwen: "https://chat.qwen.ai/",
     deepseek: "https://chat.deepseek.com/",
     perplexity: "https://www.perplexity.ai/",
-    kimi: "https://www.kimi.com/",
+    kimi: "https://www.kimi.ai/",
     zai: "https://chat.z.ai/",
     minimax: "https://agent.minimax.io/",
     janitorai: "https://janitorai.com/"
@@ -422,7 +424,7 @@
       return host === "perplexity.ai" || host.endsWith(".perplexity.ai");
     }
     if (platform === "kimi") {
-      return host === "kimi.com" || host === "www.kimi.com" || host.endsWith(".kimi.com");
+      return host === "kimi.ai" || host === "www.kimi.ai" || host.endsWith(".kimi.ai") || host === "kimi.com" || host === "www.kimi.com" || host.endsWith(".kimi.com");
     }
     if (platform === "zai") {
       return host === "chat.z.ai" || host.endsWith(".z.ai");
@@ -847,6 +849,26 @@
     } catch (e2) {
     }
     return "";
+  }
+  async function reinjectOpenProviderTabs() {
+    if (!chrome.tabs || !chrome.tabs.query) return;
+    let tabs;
+    try {
+      tabs = await chrome.tabs.query({});
+    } catch (e) {
+      return;
+    }
+    if (!tabs || !tabs.length) return;
+    for (let i = 0; i < tabs.length; i++) {
+      const tab = tabs[i];
+      if (!tab || tab.id == null) continue;
+      const platform = platformFromUrl(tab.url || tab.pendingUrl || "");
+      if (!platform || !PLATFORM_CONTENT[platform]) continue;
+      try {
+        await injectPlatformContent(tab.id, platform);
+      } catch (eInj) {
+      }
+    }
   }
   async function ensureContentReady(tabId, platform) {
     if (await pingPlatform(tabId, platform)) return;
@@ -1391,7 +1413,9 @@
       if (host === "perplexity.ai" || host === "www.perplexity.ai" || host.endsWith(".perplexity.ai")) {
         return "perplexity";
       }
-      if (host === "kimi.com" || host === "www.kimi.com" || host.endsWith(".kimi.com")) return "kimi";
+      if (host === "kimi.ai" || host === "www.kimi.ai" || host.endsWith(".kimi.ai") || host === "kimi.com" || host === "www.kimi.com" || host.endsWith(".kimi.com")) {
+        return "kimi";
+      }
       if (host === "chat.z.ai" || host.endsWith(".z.ai")) return "zai";
       if (host === "agent.minimax.io") return "minimax";
       if (host === "janitorai.com" || host === "www.janitorai.com" || host.endsWith(".janitorai.com")) {
@@ -1464,8 +1488,6 @@
   var SESSION_QUOTA_FALLBACK = 10 * 1024 * 1024;
   var QUEUE_HEADROOM = 0.9;
   var OFFSCREEN_URL = "offscreen.html";
-  var WIN_W = 420;
-  var WIN_H = 380;
   var creating = null;
   async function ensureOffscreen() {
     if (await chrome.offscreen.hasDocument()) return;
@@ -1520,22 +1542,19 @@
     for (let i = 0; i < q.length; i++) mode = strongerMode(mode, q[i].mode);
     return mode;
   }
-  async function readFolderWindow() {
+  async function readFolderPage() {
     const got = await chrome.storage.session.get(FOLDER_WIN_KEY);
     const rec = got[FOLDER_WIN_KEY];
-    if (!rec || rec.windowId == null) return null;
-    const win = await chrome.windows.get(rec.windowId, { populate: true }).catch(function() {
+    if (!rec || rec.tabId == null) return null;
+    const tab = await chrome.tabs.get(rec.tabId).catch(function() {
       return null;
     });
     const page = chrome.runtime.getURL("folder.html");
-    const tab = win && (win.tabs || []).find(function(x) {
-      return x.id === rec.tabId && String(x.url || x.pendingUrl || "").indexOf(page) === 0;
-    });
-    if (!tab) {
+    if (!tab || String(tab.url || tab.pendingUrl || "").indexOf(page) !== 0) {
       await chrome.storage.session.remove(FOLDER_WIN_KEY);
       return null;
     }
-    return { rec, win };
+    return { rec, tab };
   }
   function writeFolderRecord(rec) {
     return chrome.storage.session.set({ [FOLDER_WIN_KEY]: rec });
@@ -1562,27 +1581,36 @@
       });
     }
   }
-  async function createFolderPopup(mode, sender) {
-    const url = chrome.runtime.getURL("folder.html") + "?mode=" + encodeURIComponent(mode);
-    const props = { url, type: "popup", state: "normal", width: WIN_W, height: WIN_H, focused: true };
-    const anchorId = sender && sender.tab ? sender.tab.windowId : null;
-    const anchor = await (anchorId != null ? chrome.windows.get(anchorId) : Promise.reject()).catch(function() {
-      return chrome.windows.getLastFocused({ windowTypes: ["normal"] });
-    }).catch(function() {
-      return null;
+  async function focusFolderTab(tab) {
+    if (!tab || tab.id == null) return;
+    await chrome.tabs.update(tab.id, { active: true }).catch(function() {
     });
-    if (anchor && anchor.width != null && anchor.left != null) {
-      props.left = Math.max(0, Math.round(anchor.left + (anchor.width - WIN_W) / 2));
-      props.top = Math.max(0, Math.round(anchor.top + (anchor.height - WIN_H) / 2));
-    }
-    const win = await chrome.windows.create(props);
-    if (win.state !== "normal" || win.width !== WIN_W || win.height !== WIN_H) {
-      const bounds = { state: "normal", width: WIN_W, height: WIN_H, focused: true };
-      if (props.left != null) Object.assign(bounds, { left: props.left, top: props.top });
-      await chrome.windows.update(win.id, bounds).catch(function() {
+    const windowId = tab.windowId;
+    if (windowId != null) await chrome.windows.update(windowId, { focused: true }).catch(function() {
+    });
+  }
+  async function createFolderTab(mode, sender) {
+    const url = chrome.runtime.getURL("folder.html") + "?mode=" + encodeURIComponent(mode);
+    const props = { url, active: true };
+    const origin = sender && sender.tab;
+    if (origin && origin.id != null) {
+      props.openerTabId = origin.id;
+      const t = await chrome.tabs.get(origin.id).catch(function() {
+        return null;
       });
+      if (t) {
+        if (t.index != null) props.index = t.index + 1;
+        if (t.windowId != null) props.windowId = t.windowId;
+      } else if (origin.windowId != null) {
+        props.windowId = origin.windowId;
+      }
+    } else {
+      const win = await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(function() {
+        return null;
+      });
+      if (win && win.id != null) props.windowId = win.id;
     }
-    return win;
+    return chrome.tabs.create(props);
   }
   function openFolderPage(mode, jobId, sender) {
     return serial(async function() {
@@ -1594,27 +1622,26 @@
         q.push({ id: jobId, tabId, mode });
         await writeQueue(q);
       }
-      const open = await readFolderWindow();
+      const open = await readFolderPage();
       if (open) {
         const rec = open.rec;
         rec.mode = strongerMode(rec.mode, mode);
+        if (open.tab.windowId != null) rec.windowId = open.tab.windowId;
         await writeFolderRecord(rec);
         notifyQueue(q, []);
-        await chrome.windows.update(rec.windowId, { focused: true }).catch(function() {
-        });
-        return open.win;
+        await focusFolderTab(open.tab);
+        return open.tab;
       }
-      const win = await createFolderPopup(mode, sender);
-      const tab = win.tabs && win.tabs[0];
-      await writeFolderRecord({ windowId: win.id, tabId: tab ? tab.id : null, mode });
-      return win;
+      const tab = await createFolderTab(mode, sender);
+      await writeFolderRecord({ tabId: tab.id, windowId: tab.windowId != null ? tab.windowId : null, mode });
+      return tab;
     });
   }
-  function dropWindowRecord(windowId) {
+  function dropFolderPageRecord(tabId) {
     return serial(async function() {
       const got = await chrome.storage.session.get(FOLDER_WIN_KEY);
       const rec = got[FOLDER_WIN_KEY];
-      if (!rec || rec.windowId !== windowId) return;
+      if (!rec || rec.tabId !== tabId) return;
       await chrome.storage.session.remove(FOLDER_WIN_KEY);
     });
   }
@@ -1933,11 +1960,9 @@
     "folderCancel"
   ];
   function registerSaveHandlers() {
-    chrome.windows.onRemoved.addListener(function(windowId) {
-      dropWindowRecord(windowId).catch(function() {
-      });
-    });
     chrome.tabs.onRemoved.addListener(function(tabId) {
+      dropFolderPageRecord(tabId).catch(function() {
+      });
       dropTabJobs(tabId).catch(function() {
       });
     });
@@ -2005,6 +2030,8 @@
       }
     });
     onInstalledWelcome(details).catch(function() {
+    });
+    reinjectOpenProviderTabs().catch(function() {
     });
   });
   chrome.runtime.onStartup.addListener(function() {

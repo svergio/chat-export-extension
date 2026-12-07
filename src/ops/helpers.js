@@ -107,6 +107,15 @@ export function setNativeValue(el, value) {
   }
 }
 
+export function fillTextarea(el, value) {
+  if (!el) throw new Error('composer not found');
+  try {
+    el.focus();
+  } catch (e) {}
+  setNativeValue(el, value == null ? '' : String(value));
+  return Promise.resolve();
+}
+
 export function fillEditable(el, text) {
   if (!el) throw new Error('composer not found');
   var value = String(text == null ? '' : text);
@@ -650,11 +659,14 @@ export async function guardBusy(run, candidates) {
     result = await run();
   } catch (err) {
     var hit = BUSY_OVERRIDABLE.indexOf(err && err.code) >= 0 ? fresh() : null;
-    if (hit) throwBusy(hit);
+    if (hit) {
+      if (!(hit.code === 'RATE_LIMIT' && isSoftPaywallOnly(hit.text))) throwBusy(hit);
+    }
     throw err;
   }
   var after = fresh();
-  if (after) throwBusy(after);
+  // Soft upgrade/upsell CTAs that appear after a successful send must not fail the op.
+  if (after && !(after.code === 'RATE_LIMIT' && isSoftPaywallOnly(after.text))) throwBusy(after);
   return result;
 }
 

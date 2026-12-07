@@ -55,6 +55,7 @@ test('manifest host_permissions cover provider origins', () => {
     'perplexity.ai',
     'deepseek.com',
     'kimi.com',
+    'kimi.ai',
     'chat.z.ai',
     'agent.minimax.io',
     'janitorai.com'

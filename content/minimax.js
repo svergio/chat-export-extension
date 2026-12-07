@@ -268,7 +268,7 @@
       if (!visible(el)) return false;
       if (isComposerChrome(el)) return false;
       var text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-      return text.length > 40;
+      return text.length > 0;
     });
     if (filtered.length) {
       // Prefer outermost message-animate-in shells when nested markdown matches also fire.
@@ -287,19 +287,28 @@
       if (!visible(el)) return false;
       if (isComposerChrome(el)) return false;
       var text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-      return text.length > 40;
+      return text.length > 0;
     });
   }
 
+  var turnKeySeq = 0;
+
   function turnKey(el, i) {
     if (!el) return 'n' + i;
-    return (
+    var stamped = el.getAttribute('data-ce-turn-id');
+    if (stamped) return stamped;
+    var id =
       el.getAttribute('data-message-id') ||
       el.getAttribute('data-testid') ||
       el.id ||
-      (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80) ||
-      'n' + i
-    );
+      '';
+    if (!id) {
+      id = 'ce-' + i + '-' + String(++turnKeySeq);
+      try {
+        el.setAttribute('data-ce-turn-id', id);
+      } catch (e) {}
+    }
+    return id;
   }
 
   function roleOfTurn(el) {
@@ -312,6 +321,21 @@
     var cls = String(el.className || '').toLowerCase();
     if (/\buser\b/.test(cls)) return 'user';
     if (/\bassistant\b|\bagent\b|\bbot\b/.test(cls)) return 'assistant';
+    // /mavis cards: user turns align right / lack bot avatar chrome.
+    if (el.querySelector && el.querySelector('[class*="avatar"], [class*="bot-avatar"], img[alt*="MiniMax" i]')) {
+      return 'assistant';
+    }
+    try {
+      var style = window.getComputedStyle(el);
+      var align = (style && (style.justifyContent || style.alignSelf || style.textAlign)) || '';
+      if (/flex-end|end|right/i.test(align)) return 'user';
+      var parent = el.parentElement;
+      if (parent) {
+        var pAlign = window.getComputedStyle(parent).justifyContent || '';
+        if (/flex-end|end|right/i.test(pAlign)) return 'user';
+      }
+    } catch (e) {}
+    if (/group/.test(cls) && !/\bbot\b|\bagent\b/.test(cls)) return 'user';
     return 'assistant';
   }
 
@@ -1041,7 +1065,14 @@
           var before = turnCount();
           await submitComposer(text);
           var chatId = await waitForChatId(120000);
-          await waitForReply(before);
+          await Ops.waitFor(
+            function () {
+              if (isGenerating()) return true;
+              if (turnCount() > before) return true;
+              return null;
+            },
+            { timeoutMs: 15000, message: 'MiniMax generation start timeout' }
+          ).catch(function () {});
           return {
             platform: 'minimax',
             chatId: chatId,

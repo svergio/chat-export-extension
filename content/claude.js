@@ -224,7 +224,27 @@
     if (!block) return '';
     var kind = String(block.type || '');
     if (kind === 'text') return String(block.text || '').trim();
-    if (kind === 'thinking') return '';
+    if (kind === 'thinking') {
+      var th = thinkingText(block);
+      return th ? '> **Thinking:**\n\n' + th : '';
+    }
+    if (kind === 'tool_result') {
+      var body = block.content;
+      if (typeof body === 'string') return body.trim();
+      if (Array.isArray(body)) {
+        var chunks = [];
+        var i;
+        for (i = 0; i < body.length; i++) {
+          var piece = body[i];
+          if (!piece) continue;
+          if (typeof piece === 'string' && piece.trim()) chunks.push(piece.trim());
+          else if (piece.type === 'text' && piece.text) chunks.push(String(piece.text).trim());
+        }
+        return chunks.join('\n\n');
+      }
+      if (body && typeof body.text === 'string') return body.text.trim();
+      return '';
+    }
     if (kind === 'tool_use') {
       var name = block.name || block.tool_name || 'tool';
       var input = block.input != null ? block.input : block.tool_input;
@@ -235,6 +255,18 @@
         (typeof input === 'string' ? input : JSON.stringify(input, null, 2)) +
         '\n```'
       );
+    }
+    if (kind === 'artifact' || kind === 'artifacts') {
+      var artTitle = block.title || block.name || block.id || 'artifact';
+      var artBody =
+        (typeof block.content === 'string' && block.content) ||
+        (typeof block.text === 'string' && block.text) ||
+        (block.source && typeof block.source === 'string' && block.source) ||
+        '';
+      if (artBody && String(artBody).trim()) {
+        return '### Artifact: ' + artTitle + '\n\n' + String(artBody).trim();
+      }
+      return '[Artifact: ' + artTitle + ']';
     }
     return '';
   }
@@ -251,7 +283,6 @@
         var block = content[i];
         if (String((block && block.type) || '') === 'thinking') {
           thinkingChars += thinkingText(block).length;
-          continue;
         }
         var t = blockToText(block);
         if (t) parts.push(t);
@@ -1230,6 +1261,24 @@
           };
           if (applied && Object.keys(applied).length) result.applied = applied;
           return result;
+        } catch (err) {
+          hostErr(err);
+        }
+      },
+      rename: async function (args) {
+        try {
+          var chatId = args && args.chatId ? String(args.chatId) : '';
+          var title = String((args && args.title) || '').trim();
+          if (!chatId) rpcErr('BAD_REQUEST', 'chatId required');
+          if (!title) rpcErr('BAD_REQUEST', 'title is required');
+          await maybeRename(chatId, title);
+          return {
+            platform: 'claude',
+            chatId: chatId,
+            title: title,
+            url: chatUrl(chatId),
+            updatedAt: new Date().toISOString()
+          };
         } catch (err) {
           hostErr(err);
         }

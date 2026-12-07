@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Chat Export",
-  "version": "2.1.8",
+  "version": "2.1.9",
   "description": "Export the current AI chat to Markdown, PDF, JSON, HTML, or YAML — files stay on your computer.",
   "permissions": [
     "downloads",
@@ -48,6 +48,8 @@
     "https://chat.deepseek.com/*",
     "https://www.kimi.com/*",
     "https://kimi.com/*",
+    "https://www.kimi.ai/*",
+    "https://kimi.ai/*",
     "https://chat.z.ai/*",
     "https://agent.minimax.io/*",
     "https://janitorai.com/*",
@@ -72,6 +74,8 @@
         "https://chat.deepseek.com/*",
         "https://www.kimi.com/*",
         "https://kimi.com/*",
+        "https://www.kimi.ai/*",
+        "https://kimi.ai/*",
         "https://chat.z.ai/*",
         "https://agent.minimax.io/*",
         "https://janitorai.com/*",
@@ -234,7 +238,9 @@
     {
       "matches": [
         "https://www.kimi.com/*",
-        "https://kimi.com/*"
+        "https://kimi.com/*",
+        "https://www.kimi.ai/*",
+        "https://kimi.ai/*"
       ],
       "js": [
         "vendor/fontkit.umd.min.js",

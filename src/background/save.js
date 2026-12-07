@@ -5,7 +5,8 @@ import { maybeOpenWelcome } from './onboarding.js';
 // must wait for a folder are bounded separately by canQueue (session quota).
 const MAX_B64 = 48 * 1024 * 1024;
 const JOB_PREFIX = 'ce.job.';
-// folder.html popup only: { windowId, tabId, mode }. Queued jobs live in QUEUE_KEY.
+// folder.html same-window tab only: { tabId, windowId, mode }. Queued jobs live in QUEUE_KEY.
+// Key name kept for session compatibility; never open a detached chrome.windows popup for picking.
 const FOLDER_WIN_KEY = 'ce.folderWindow';
 // Exports waiting for a folder, from any tab: [{ id, tabId, mode }].
 const QUEUE_KEY = 'ce.folderQueue';
@@ -13,8 +14,6 @@ const QUEUE_KEY = 'ce.folderQueue';
 const SESSION_QUOTA_FALLBACK = 10 * 1024 * 1024;
 const QUEUE_HEADROOM = 0.9;
 const OFFSCREEN_URL = 'offscreen.html';
-const WIN_W = 420;
-const WIN_H = 380;
 
 let creating = null;
 
@@ -83,25 +82,20 @@ function queueMode(q) {
   return mode;
 }
 
-async function readFolderWindow() {
+async function readFolderPage() {
   const got = await chrome.storage.session.get(FOLDER_WIN_KEY);
   const rec = got[FOLDER_WIN_KEY];
-  if (!rec || rec.windowId == null) return null;
-  const win = await chrome.windows.get(rec.windowId, { populate: true }).catch(function () {
+  if (!rec || rec.tabId == null) return null;
+  const tab = await chrome.tabs.get(rec.tabId).catch(function () {
     return null;
   });
   const page = chrome.runtime.getURL('folder.html');
-  const tab =
-    win &&
-    (win.tabs || []).find(function (x) {
-      return x.id === rec.tabId && String(x.url || x.pendingUrl || '').indexOf(page) === 0;
-    });
-  if (!tab) {
-    // Only the popup record is stale; queued exports stay for their origin tabs.
+  if (!tab || String(tab.url || tab.pendingUrl || '').indexOf(page) !== 0) {
+    // Only the folder-page record is stale; queued exports stay for their origin tabs.
     await chrome.storage.session.remove(FOLDER_WIN_KEY);
     return null;
   }
-  return { rec: rec, win: win };
+  return { rec: rec, tab: tab };
 }
 
 function writeFolderRecord(rec) {
@@ -115,7 +109,7 @@ function dropJobs(ids) {
   return keys.length ? chrome.storage.session.remove(keys) : Promise.resolve();
 }
 
-// Extension pages (folder popup, welcome) get the total; each origin tab gets its
+// Extension pages (folder tab, welcome) get the total; each origin tab gets its
 // own count so the bar can drop its pending state once the queue is empty.
 function notifyQueue(q, tabIds) {
   broadcast({ type: 'ce-folder-queue', mode: queueMode(q), count: q.length });
@@ -135,28 +129,35 @@ function notifyQueue(q, tabIds) {
   }
 }
 
-async function createFolderPopup(mode, sender) {
+async function focusFolderTab(tab) {
+  if (!tab || tab.id == null) return;
+  await chrome.tabs.update(tab.id, { active: true }).catch(function () {});
+  const windowId = tab.windowId;
+  if (windowId != null) await chrome.windows.update(windowId, { focused: true }).catch(function () {});
+}
+
+async function createFolderTab(mode, sender) {
   const url = chrome.runtime.getURL('folder.html') + '?mode=' + encodeURIComponent(mode);
-  const props = { url: url, type: 'popup', state: 'normal', width: WIN_W, height: WIN_H, focused: true };
-  const anchorId = sender && sender.tab ? sender.tab.windowId : null;
-  const anchor = await (anchorId != null ? chrome.windows.get(anchorId) : Promise.reject())
-    .catch(function () {
-      return chrome.windows.getLastFocused({ windowTypes: ['normal'] });
-    })
-    .catch(function () {
+  const props = { url: url, active: true };
+  const origin = sender && sender.tab;
+  if (origin && origin.id != null) {
+    props.openerTabId = origin.id;
+    const t = await chrome.tabs.get(origin.id).catch(function () {
       return null;
     });
-  if (anchor && anchor.width != null && anchor.left != null) {
-    props.left = Math.max(0, Math.round(anchor.left + (anchor.width - WIN_W) / 2));
-    props.top = Math.max(0, Math.round(anchor.top + (anchor.height - WIN_H) / 2));
+    if (t) {
+      if (t.index != null) props.index = t.index + 1;
+      if (t.windowId != null) props.windowId = t.windowId;
+    } else if (origin.windowId != null) {
+      props.windowId = origin.windowId;
+    }
+  } else {
+    const win = await chrome.windows.getLastFocused({ windowTypes: ['normal'] }).catch(function () {
+      return null;
+    });
+    if (win && win.id != null) props.windowId = win.id;
   }
-  const win = await chrome.windows.create(props);
-  if (win.state !== 'normal' || win.width !== WIN_W || win.height !== WIN_H) {
-    const bounds = { state: 'normal', width: WIN_W, height: WIN_H, focused: true };
-    if (props.left != null) Object.assign(bounds, { left: props.left, top: props.top });
-    await chrome.windows.update(win.id, bounds).catch(function () {});
-  }
-  return win;
+  return chrome.tabs.create(props);
 }
 
 function openFolderPage(mode, jobId, sender) {
@@ -169,27 +170,27 @@ function openFolderPage(mode, jobId, sender) {
       q.push({ id: jobId, tabId: tabId, mode: mode });
       await writeQueue(q);
     }
-    const open = await readFolderWindow();
+    const open = await readFolderPage();
     if (open) {
       const rec = open.rec;
       rec.mode = strongerMode(rec.mode, mode);
+      if (open.tab.windowId != null) rec.windowId = open.tab.windowId;
       await writeFolderRecord(rec);
       notifyQueue(q, []);
-      await chrome.windows.update(rec.windowId, { focused: true }).catch(function () {});
-      return open.win;
+      await focusFolderTab(open.tab);
+      return open.tab;
     }
-    const win = await createFolderPopup(mode, sender);
-    const tab = win.tabs && win.tabs[0];
-    await writeFolderRecord({ windowId: win.id, tabId: tab ? tab.id : null, mode: mode });
-    return win;
+    const tab = await createFolderTab(mode, sender);
+    await writeFolderRecord({ tabId: tab.id, windowId: tab.windowId != null ? tab.windowId : null, mode: mode });
+    return tab;
   });
 }
 
-function dropWindowRecord(windowId) {
+function dropFolderPageRecord(tabId) {
   return serial(async function () {
     const got = await chrome.storage.session.get(FOLDER_WIN_KEY);
     const rec = got[FOLDER_WIN_KEY];
-    if (!rec || rec.windowId !== windowId) return;
+    if (!rec || rec.tabId !== tabId) return;
     await chrome.storage.session.remove(FOLDER_WIN_KEY);
   });
 }
@@ -374,8 +375,8 @@ async function deferToRegrant(job, mode, sender) {
   await enqueueJob(jobId, mode, sender);
   // First export that finds no folder ever = onboarding moment: open the
   // welcome page (inline folder pick, drains the queue via allQueued)
-  // instead of the blocking folder popup. The bar still gets the pending
-  // no-folder response and keeps its own folder button as a fallback.
+  // instead of the folder tab. The bar still gets the pending no-folder
+  // response and keeps its own folder button as a fallback.
   if (mode === 'pick' && (await maybeOpenWelcome('first-export'))) {
     return { ok: false, reason: 'no-folder', jobId: jobId, pending: true };
   }
@@ -440,7 +441,7 @@ function notifyOrigin(origin, res, jobId) {
 
 async function handlePicked(msg, sender) {
   const tabId = sender && sender.tab ? sender.tab.id : null;
-  // Extension pages (welcome, folder popup) pass allQueued to drain exports
+  // Extension pages (welcome, folder tab) pass allQueued to drain exports
   // queued from every provider tab.
   const fromExtPage = !!(sender && sender.url && sender.url.indexOf(chrome.runtime.getURL('')) === 0);
   const drainAll = !!msg.allQueued && fromExtPage;
@@ -555,10 +556,8 @@ const BRIDGE_ACTIONS = [
 ];
 
 export function registerSaveHandlers() {
-  chrome.windows.onRemoved.addListener(function (windowId) {
-    dropWindowRecord(windowId).catch(function () {});
-  });
   chrome.tabs.onRemoved.addListener(function (tabId) {
+    dropFolderPageRecord(tabId).catch(function () {});
     dropTabJobs(tabId).catch(function () {});
   });
   chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {

@@ -27,6 +27,7 @@ import {
   IconChevron
 } from './skin-icons.jsx';
 import { resolveUiDataSkinForPopup, SKIN_AUTO_FALLBACK } from '../skinResolve.js';
+import { loadHandle } from '../folder/store.js';
 import { gatewayFieldsDisabled, maskToken, pingOkDetail } from './gateway-ui.js';
 
 const ISSUES_URL = 'https://github.com/svergio/chat-export-extension/issues';
@@ -62,10 +63,22 @@ function statusTone(status) {
 
 function sendBridge(action, extra) {
   return new Promise(function (resolve) {
-    chrome.runtime.sendMessage(Object.assign({ type: 'ce-bridge', action: action }, extra || {}), function (res) {
-      void chrome.runtime.lastError;
-      resolve(res || { ok: false });
-    });
+    try {
+      if (!chrome.runtime || !chrome.runtime.id || !chrome.runtime.sendMessage) {
+        resolve({ ok: false, reason: 'no-runtime' });
+        return;
+      }
+      chrome.runtime.sendMessage(Object.assign({ type: 'ce-bridge', action: action }, extra || {}), function (res) {
+        try {
+          void chrome.runtime.lastError;
+        } catch (eLast) {
+          /* invalidated */
+        }
+        resolve(res || { ok: false });
+      });
+    } catch (eSend) {
+      resolve({ ok: false, reason: 'no-runtime' });
+    }
   });
 }
 
@@ -640,7 +653,55 @@ function App() {
   }
 
   async function onFolderPick(mode) {
-    await sendBridge('folderPick', { mode: mode });
+    if (busy) return;
+    setBusy(true);
+    try {
+      // Restore access in place (permission prompt only — no new browser window).
+      if (mode === 'grant') {
+        try {
+          const handle = await loadHandle();
+          if (handle) {
+            const perm = await handle.requestPermission({ mode: 'readwrite' });
+            if (perm === 'granted') {
+              await sendBridge('folderPicked', { allQueued: true });
+              await refreshFolderStatus();
+              return;
+            }
+          }
+        } catch (e) {
+          if (e && e.name === 'AbortError') return;
+        }
+      }
+
+      // Durable page (popup.html opened as a tab): native directory picker in place,
+      // same as ExportBar / welcome. Action popups die on blur, so they skip this.
+      const pageTab = await chrome.tabs.getCurrent().catch(function () {
+        return null;
+      });
+      if (pageTab && typeof showDirectoryPicker === 'function') {
+        try {
+          const handle = await showDirectoryPicker({
+            mode: 'readwrite',
+            id: 'chat-export',
+            startIn: 'downloads'
+          });
+          const perm = await handle.requestPermission({ mode: 'readwrite' });
+          if (perm !== 'granted') throw new DOMException('permission ' + perm, 'NotAllowedError');
+          const res = await sendBridge('folderStore', { handle: handle });
+          if (res && res.ok) {
+            await refreshFolderStatus();
+            return;
+          }
+        } catch (e) {
+          if (e && e.name === 'AbortError') return;
+        }
+      }
+
+      // Same-window folder.html tab (never a detached chrome.windows popup).
+      await sendBridge('folderPick', { mode: mode });
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function onFolderForget() {

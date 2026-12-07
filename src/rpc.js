@@ -32,6 +32,7 @@ const OP_HOOK = {
   'chats.get': 'get',
   'chats.export': null,
   'chats.create': 'create',
+  'chats.rename': 'rename',
   'chats.delete': 'delete',
   'chats.send': 'send',
   'platform.capabilities': 'capabilities',
@@ -94,6 +95,12 @@ function normalizePayload(platform, raw) {
     messages: Array.isArray(p.messages) ? p.messages : []
   };
   if (p.branch === 'all' || p.branch === 'active') out.branch = p.branch;
+  if (p.context != null) out.context = p.context;
+  if (p.warnings != null) out.warnings = p.warnings;
+  if (p.incomplete != null) out.incomplete = p.incomplete;
+  if (p.notes != null) out.notes = p.notes;
+  if (p.fileKey != null && p.fileKey !== '') out.fileKey = p.fileKey;
+  if (p.source != null && p.source !== '') out.source = p.source;
   return out;
 }
 

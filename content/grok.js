@@ -91,11 +91,15 @@
   }
 
   function bodyRoot(turn) {
-    return (
-      turn.querySelector('.response-content-markdown') ||
-      turn.querySelector('[class*="response-content-markdown"]') ||
-      turn
-    );
+    var nodes = turn.querySelectorAll('.response-content-markdown, [class*="response-content-markdown"]');
+    if (!nodes.length) return turn;
+    if (nodes.length === 1) return nodes[0];
+    var clone = document.createElement('div');
+    var i;
+    for (i = 0; i < nodes.length; i++) {
+      if (nodes[i].textContent && nodes[i].textContent.trim()) clone.appendChild(nodes[i].cloneNode(true));
+    }
+    return clone.childNodes.length ? clone : nodes[0] || turn;
   }
 
   function dropGrokHost(items) {
@@ -160,9 +164,19 @@
     return Array.prototype.slice.call(root.querySelectorAll('[id^="response-"]'));
   }
 
+  var ceTurnSeq = 0;
+
   function turnKey(el, i) {
     if (!el) return 'n' + i;
-    return el.id || (el.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 96) || 'n' + i;
+    if (el.id) return el.id;
+    var tid = el.getAttribute('data-ce-turn-id');
+    if (!tid) {
+      tid = String(++ceTurnSeq);
+      try {
+        el.setAttribute('data-ce-turn-id', tid);
+      } catch (e) {}
+    }
+    return tid;
   }
 
   function messageFromTurn(turn, assistantTag) {
@@ -213,6 +227,24 @@
     }
   }
 
+  function modelInComposerForm(form) {
+    if (!form) return null;
+    var btn =
+      form.querySelector('button[aria-label^="Модель"]') ||
+      form.querySelector('button[aria-label*="Model" i]');
+    return btn && form.contains(btn) ? btn : null;
+  }
+
+  function attachInComposerForm(form) {
+    if (!form) return null;
+    return (
+      form.querySelector('button[data-testid="attach-button"]') ||
+      form.querySelector('button[aria-label*="Добавить файлы" i]') ||
+      form.querySelector('button[aria-label*="Attach" i]') ||
+      form.querySelector('button[aria-label*="Прикрепить" i]')
+    );
+  }
+
   function findComposerToolbar() {
     var form =
       document.querySelector('form[data-composer="true"]') ||
@@ -220,15 +252,16 @@
       document.querySelector('#grok-content-area form') ||
       document.querySelector('#grok-app-root form');
     if (!form) return null;
+    var input = findComposerInput();
+    if (!input || !visible(input)) return null;
 
-    var modelBtn =
-      form.querySelector('button[aria-label^="Модель"]') ||
-      form.querySelector('button[aria-label*="Model" i]');
+    // Keep a handle to the Model chip even when it is hidden (mobile 768x1024):
+    // attach-row fallback is only for that case. Login has no model chip at all.
+    var rawModel = modelInComposerForm(form);
+    var modelBtn = rawModel && visible(rawModel) && form.contains(rawModel) ? rawModel : null;
+    var mobileModelHidden = !!(rawModel && !modelBtn);
 
-    var attachBtn =
-      form.querySelector('button[aria-label*="Добавить файлы" i]') ||
-      form.querySelector('button[aria-label*="Attach" i]') ||
-      form.querySelector('button[aria-label*="Прикрепить" i]');
+    var attachBtn = attachInComposerForm(form);
 
     // Grok composer is CSS grid ("leading field actions") with a display:contents
     // toolbar. A new direct child becomes an extra grid item and overlaps the input.
@@ -237,23 +270,28 @@
     // The login page has no model chip (attach "+" is not an anchor — its slot
     // lives inside the composer pill, and nativeFrom would copy the round "+"
     // look onto the fmt pill). Returning null lets mount() bail and hide the bar.
-    if (!modelBtn) return null;
-
     var slot = null;
     var insertAfter = null;
     if (modelBtn && isFlexish(modelBtn.parentElement)) {
       slot = modelBtn.parentElement;
       insertAfter = modelBtn;
-    } else if (attachBtn && isFlexish(attachBtn.parentElement)) {
+    } else if (
+      mobileModelHidden &&
+      attachBtn &&
+      visible(attachBtn) &&
+      isFlexish(attachBtn.parentElement)
+    ) {
       slot = attachBtn.parentElement;
       insertAfter = attachBtn;
-    } else {
+    } else if (modelBtn || mobileModelHidden) {
       var bottom = form.querySelector('.flex.absolute.inset-x-0.bottom-0');
       var row = (bottom && bottom.querySelector('.grow')) || bottom;
-      if (!row) return null;
-      slot = row;
-      insertAfter = modelBtn;
+      if (row && visible(row)) {
+        slot = row;
+        insertAfter = modelBtn || attachBtn || row.lastElementChild;
+      }
     }
+    if (!slot) return null;
 
     var nativeFrom =
       modelBtn ||
@@ -547,12 +585,102 @@
     return m ? m[1] : '';
   }
 
+  function onProjectPage() {
+    return /\/project\//.test(location.pathname || '');
+  }
+
+  function chatSidebarLink(chatId) {
+    return document.querySelector('a[href$="/c/' + chatId + '"], a[href*="/c/' + chatId + '"]');
+  }
+
+  function sidebarToggleButton() {
+    return findByLabel(
+      'button, [role="button"]',
+      /sidebar|боков|меню|history|истори|navigation|навигац/i
+    );
+  }
+
+  async function openSidebarIfCollapsed() {
+    var toggle = sidebarToggleButton();
+    if (!toggle) return;
+    if (toggle.getAttribute('aria-expanded') === 'false' || !toggle.getAttribute('aria-expanded')) {
+      Ops.clickEl(toggle);
+      await Ops.sleep(350);
+    }
+  }
+
+  async function goHomeForSidebar() {
+    if (Ops.softNavigate) Ops.softNavigate('/');
+    else {
+      history.pushState({}, '', '/');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    }
+    await Ops.sleep(400);
+    await openSidebarIfCollapsed();
+  }
+
+  async function recoverProjectSidebar() {
+    if (!onProjectPage()) return;
+    await openSidebarIfCollapsed();
+    await goHomeForSidebar();
+  }
+
+  function hoverChatRow(link) {
+    var row = link;
+    var depth;
+    for (depth = 0; row && depth < 6; depth++) {
+      try {
+        row.dispatchEvent(new MouseEvent('pointerenter', { bubbles: true }));
+        row.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+      } catch (e) {}
+      row = row.parentElement;
+    }
+  }
+
+  function chatRowMenuTrigger(link) {
+    hoverChatRow(link);
+    var row = link.parentElement;
+    var trigger = null;
+    var depth;
+    for (depth = 0; row && depth < 6 && !trigger; depth++) {
+      trigger =
+        row.querySelector('button[aria-haspopup="menu"][aria-label]') ||
+        row.querySelector('button[aria-haspopup="menu"]');
+      row = row.parentElement;
+    }
+    return trigger;
+  }
+
+  async function ensureChatSidebarLink(chatId) {
+    var link = chatSidebarLink(chatId);
+    if (link && visible(link)) return link;
+    if (onProjectPage()) await recoverProjectSidebar();
+    link = chatSidebarLink(chatId);
+    if (link && visible(link)) return link;
+    if (onProjectPage()) {
+      link = await Ops.waitFor(
+        function () {
+          var l = chatSidebarLink(chatId);
+          return l && visible(l) ? l : null;
+        },
+        { timeoutMs: 12000, message: 'chat not visible in sidebar: ' + chatId }
+      ).catch(function () {
+        return null;
+      });
+    }
+    return link;
+  }
+
   async function createViaDom(name, args) {
     var before = {};
     (await listProjects()).forEach(function (c) {
       before[c.containerId] = true;
     });
     var addBtn = findByLabel('button, a, [role="button"]', /^(новый проект|new project|создать проект|create project)$/i);
+    if (!addBtn && onProjectPage()) {
+      await recoverProjectSidebar();
+      addBtn = findByLabel('button, a, [role="button"]', /^(новый проект|new project|создать проект|create project)$/i);
+    }
     if (!addBtn) rpcErr('HOST_ERROR', 'new project button not found');
     Ops.clickEl(addBtn);
     var dialog = await Ops.waitFor(
@@ -655,14 +783,9 @@
   }
 
   async function moveViaDom(chatId, target) {
-    var link = document.querySelector('a[href$="/c/' + chatId + '"], a[href*="/c/' + chatId + '"]');
+    var link = await ensureChatSidebarLink(chatId);
     if (!link) rpcErr('NOT_FOUND', 'chat not visible in sidebar: ' + chatId);
-    var row = link.parentElement;
-    var trigger = null;
-    for (var depth = 0; row && depth < 5 && !trigger; depth++) {
-      trigger = row.querySelector('button[aria-haspopup="menu"][aria-label]');
-      row = row.parentElement;
-    }
+    var trigger = chatRowMenuTrigger(link);
     if (!trigger) rpcErr('HOST_ERROR', 'chat actions button not found');
     var item = await menuAction(
       trigger,
@@ -810,11 +933,82 @@
       }
     }
     var gen = resp.generatedImageUrls || [];
-    for (i = 0; i < gen.length; i++) if (gen[i]) names.push('generated image');
+    for (i = 0; i < gen.length; i++) {
+      if (gen[i]) names.push(String(gen[i]));
+    }
+    if (!names.length) {
+      for (i = 0; i < atts.length; i++) {
+        var raw = atts[i];
+        if (typeof raw === 'string' && raw) names.push(raw);
+        else if (raw && raw.url) names.push(String(raw.url));
+      }
+    }
     return names;
   }
 
-  async function loadConversationMessagesWithStats(chatId) {
+  function responseStepsText(resp) {
+    var steps = (resp && resp.steps) || [];
+    var parts = [];
+    var i;
+    var s;
+    var t;
+    for (i = 0; i < steps.length; i++) {
+      s = steps[i];
+      if (!s) continue;
+      var texts = s.text || [];
+      if (typeof texts === 'string') texts = [texts];
+      for (t = 0; t < texts.length; t++) {
+        var chunk = String(texts[t] || '').trim();
+        if (chunk) parts.push(chunk);
+      }
+    }
+    return parts.join('\n\n').trim();
+  }
+
+  function allResponseBranchIds(nodes) {
+    var list = (nodes || []).filter(function (n) {
+      return n && n.responseId;
+    });
+    if (!list.length) return [];
+    var kids = {};
+    var roots = [];
+    var i;
+    for (i = 0; i < list.length; i++) {
+      var n = list[i];
+      var pid = n.parentResponseId || '';
+      if (!kids[pid]) kids[pid] = [];
+      kids[pid].push(n.responseId);
+      if (!pid) roots.push(n.responseId);
+    }
+    var out = [];
+    var seen = {};
+    function walk(id, branchIdx) {
+      if (!id || seen[id]) return;
+      seen[id] = true;
+      out.push({ id: id, branchIdx: branchIdx });
+      var childs = kids[id] || [];
+      var c;
+      for (c = 0; c < childs.length; c++) walk(childs[c], childs.length > 1 ? c : branchIdx);
+    }
+    for (i = 0; i < roots.length; i++) walk(roots[i], roots.length > 1 ? i : 0);
+    if (!out.length) return activeBranchIds(nodes, {});
+    return out.map(function (row) {
+      return row.id;
+    });
+  }
+
+  async function putConversationTitle(chatId, title) {
+    var name = String(title || '').trim();
+    if (!name || !chatId) return;
+    var res = await apiFetch('/rest/app-chat/conversations/' + encodeURIComponent(chatId), {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: name, starred: false })
+    });
+    if (!res.ok) await failFromResponse(res, 'rename');
+  }
+
+  async function loadConversationMessagesWithStats(chatId, branchMode) {
     var nodeRes = await apiFetch('/rest/app-chat/conversations/' + encodeURIComponent(chatId) + '/response-node');
     if (nodeRes.status === 404) rpcErr('NOT_FOUND', 'conversation not found: ' + chatId);
     if (!nodeRes.ok) await failFromResponse(nodeRes, 'response-node');
@@ -825,7 +1019,8 @@
       return n && n.responseId;
     }).filter(Boolean);
     var byId = await loadResponses(chatId, allIds);
-    var ids = activeBranchIds(nodes, byId);
+    var branch = branchMode === 'all' ? 'all' : 'active';
+    var ids = branch === 'all' ? allResponseBranchIds(nodes) : activeBranchIds(nodes, byId);
     var ordered = [];
     var missing = 0;
     var j;
@@ -838,10 +1033,12 @@
       var sender = String(resp.sender || '').toLowerCase();
       if (sender !== 'human' && sender !== 'assistant' && sender !== 'user') continue;
       var text = String(resp.message || '').trim();
+      var stepText = responseStepsText(resp);
+      if (stepText) text = text ? stepText + '\n\n' + text : stepText;
       var files = responseFiles(resp);
       if (files.length) {
         var fileLines = files.map(function (n) {
-          return '[File: ' + n + ']';
+          return /^https?:\/\//i.test(n) ? '[File](' + n + ')' : '[File: ' + n + ']';
         }).join('\n');
         text = text ? text + '\n\n' + fileLines : fileLines;
       }
@@ -856,19 +1053,20 @@
             })
         )
       );
-      ordered.push({
+      var row = {
         role: role,
         roleTag: roleTagForGrok(sender, resp.model),
         text: text,
         links: [],
         sources: sources
-      });
+      };
+      ordered.push(row);
     }
-    return { messages: ordered, missing: missing };
+    return { messages: ordered, missing: missing, branch: branch };
   }
 
-  async function loadConversationMessages(chatId) {
-    return (await loadConversationMessagesWithStats(chatId)).messages;
+  async function loadConversationMessages(chatId, branchMode) {
+    return (await loadConversationMessagesWithStats(chatId, branchMode)).messages;
   }
 
   function findComposerInput() {
@@ -877,6 +1075,9 @@
     return (
       form.querySelector('[data-testid="chat-input"] [contenteditable="true"]') ||
       form.querySelector('[contenteditable="true"][role="textbox"]') ||
+      form.querySelector('.tiptap.ProseMirror[contenteditable="true"]') ||
+      form.querySelector('.ProseMirror[contenteditable="true"]') ||
+      form.querySelector('[contenteditable="true"]') ||
       form.querySelector('textarea')
     );
   }
@@ -1202,6 +1403,7 @@
       },
       get: async function (args, ctx) {
         try {
+          var branchMode = args && args.branch === 'all' ? 'all' : 'active';
           var chatId = args && args.chatId ? String(args.chatId) : '';
           if (!chatId) {
             if (ctx && typeof ctx.getData === 'function') {
@@ -1227,7 +1429,7 @@
               same || {}
             );
           }
-          var messages = await loadConversationMessages(chatId);
+          var loaded = await loadConversationMessagesWithStats(chatId, branchMode);
           var u2 = findUserMeta();
           return {
             platform: 'grok',
@@ -1238,7 +1440,9 @@
             userName: u2.userName,
             userHandle: u2.userHandle,
             userEmail: u2.userEmail,
-            messages: messages
+            branch: loaded.branch || branchMode,
+            messages: loaded.messages,
+            warnings: loaded.missing ? ['missing-responses:' + loaded.missing] : undefined
           };
         } catch (err) {
           hostErr(err);
@@ -1293,6 +1497,24 @@
             platform: 'grok',
             chatId: String(chatId),
             title: findTitle(),
+            url: location.origin + '/c/' + chatId,
+            updatedAt: new Date().toISOString()
+          };
+        } catch (err) {
+          hostErr(err);
+        }
+      },
+      rename: async function (args) {
+        try {
+          var chatId = args && args.chatId ? String(args.chatId) : '';
+          var title = String((args && args.title) || '').trim();
+          if (!chatId) rpcErr('BAD_REQUEST', 'chatId required');
+          if (!title) rpcErr('BAD_REQUEST', 'title is required');
+          await putConversationTitle(chatId, title);
+          return {
+            platform: 'grok',
+            chatId: chatId,
+            title: title,
             url: location.origin + '/c/' + chatId,
             updatedAt: new Date().toISOString()
           };
