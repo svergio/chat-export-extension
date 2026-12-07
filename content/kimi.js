@@ -1149,18 +1149,12 @@
       models.push({ id: Ops.normalizeId ? Ops.normalizeId(chipLabel) : chipLabel, label: chipLabel, kind: 'model' });
     }
     if (!models.length) models.push({ id: 'default', label: 'Default', kind: 'model' });
-    var modes = [];
-    if (chipLabel) {
-      modes.push({
-        id: Ops.normalizeId ? Ops.normalizeId(chipLabel) : chipLabel,
-        label: chipLabel,
-        kind: 'mode'
-      });
-    }
-    if (!modes.length) modes.push({ id: 'chat', label: 'Chat', kind: 'mode' });
-    var toggles = [];
-    if (/быстр|fast/i.test(chipLabel)) toggles.push({ id: 'fast', label: chipLabel, kind: 'toggle' });
-    if (/высок|high/i.test(chipLabel)) toggles.push({ id: 'high', label: chipLabel, kind: 'toggle' });
+    var modes = [
+      { id: 'fast', label: 'Fast', kind: 'mode' },
+      { id: 'high', label: 'High', kind: 'mode' }
+    ];
+    var toggles = [{ id: 'thinking', label: 'Thinking', kind: 'toggle' }];
+    var currentMode = /высок|high/i.test(chipLabel || '') ? 'high' : 'fast';
     return {
       platform: 'kimi',
       projectsSupported: false,
@@ -1171,10 +1165,8 @@
       attach: attachMeta(),
       current: {
         model: models[0] && models[0].id,
-        mode: modes[0] && modes[0].id,
-        toggles: toggles.map(function (t) {
-          return t.id;
-        })
+        mode: currentMode,
+        toggles: currentMode === 'high' ? ['thinking'] : []
       },
       detectedAt: new Date().toISOString()
     };

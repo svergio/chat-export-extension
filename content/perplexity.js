@@ -878,11 +878,6 @@
       var cur = findModel();
       if (cur) models.push({ id: Ops.normalizeId ? Ops.normalizeId(cur) : cur, label: cur, kind: 'model' });
     }
-    var projectsSupported = false;
-    try {
-      var cp = await apiFetch('/rest/collections/list_user_collections' + API_QS);
-      if (cp.ok) projectsSupported = true;
-    } catch (ePr) {}
     var modes = [{ id: 'search', label: 'Search', kind: 'mode' }];
     if (findModeToggleGroup()) modes.push({ id: 'computer', label: 'Computer', kind: 'mode' });
     var toggles = [];
@@ -890,7 +885,7 @@
     if (deepBtn) toggles.push({ id: 'deep-research', label: labelOf(deepBtn), kind: 'toggle' });
     return {
       platform: 'perplexity',
-      projectsSupported: projectsSupported,
+      projectsSupported: false,
       models: models,
       modes: modes,
       toggles: toggles,

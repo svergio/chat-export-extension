@@ -700,18 +700,25 @@
   async function applyModelChoice(wanted) {
     var want = String(wanted || '').trim();
     if (!want) return;
+    var wantId = Ops.normalizeId ? Ops.normalizeId(want) : want.toLowerCase();
     var pills = findModePillButtons();
     var i;
     for (i = 0; i < pills.length; i++) {
       var blob = labelOf(pills[i]);
       if (/deepthink|search|мышлен|поиск/i.test(blob)) continue;
       var id = Ops.normalizeId ? Ops.normalizeId(blob) : blob.toLowerCase();
-      var wantId = Ops.normalizeId ? Ops.normalizeId(want) : want.toLowerCase();
       if (id === wantId || blob.toLowerCase().indexOf(want.toLowerCase()) >= 0) {
         if (!isToggleSelected(pills[i])) Ops.clickEl(pills[i]);
         clearCapCache();
         return;
       }
+    }
+    var cur = findModel();
+    var curId = cur ? (Ops.normalizeId ? Ops.normalizeId(cur) : cur.toLowerCase()) : '';
+    if (curId && (curId === wantId || curId.indexOf(wantId) >= 0 || wantId.indexOf(curId) >= 0)) return;
+    if (wantId === 'default' || wantId === 'fast' || wantId === 'быстрый' || wantId === 'deepseek') return;
+    if (wantId === 'expert' || wantId === 'vision' || wantId === 'эксперт' || wantId === 'распознавание') {
+      rpcErr('OPTION_LOCKED', 'model: ' + want);
     }
     rpcErr('OPTION_NOT_FOUND', 'model: ' + want);
   }

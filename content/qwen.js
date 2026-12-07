@@ -373,10 +373,39 @@
     clearCapCache();
   }
 
+  function findModeMenuButton() {
+    var nodes = document.querySelectorAll('button, [role="button"]');
+    var i;
+    for (i = 0; i < nodes.length; i++) {
+      if (!visible(nodes[i])) continue;
+      var blob = labelOf(nodes[i]);
+      if (/выбрать режим|choose mode|select mode|add files and more/i.test(blob)) return nodes[i];
+    }
+    return null;
+  }
+
+  async function ensureAttachMode() {
+    var modeBtn = findModeMenuButton();
+    if (!modeBtn || !Ops.openMenu || !Ops.pickMenuItem) return;
+    var menu;
+    try {
+      menu = await Ops.openMenu(modeBtn, { timeoutMs: 5000, retries: 1, message: 'Qwen mode menu' });
+    } catch (e) {
+      return;
+    }
+    if (!menu) return;
+    var picked = Ops.pickMenuItem(menu, function (it) {
+      return /загрузить вложен|upload|attach|файл|file|image|видео|audio/i.test(String(it.label || ''));
+    });
+    if (Ops.closeMenu) Ops.closeMenu(document);
+    if (picked) await Ops.sleep(250);
+  }
+
   async function applyWireFiles(files) {
     var list = Array.isArray(files) ? files : [];
     if (!list.length) return;
-    var input = findFileInput();
+    await ensureAttachMode();
+    var input = findFileInput() || document.querySelector('input#filesUpload');
     if (!input) rpcErr('ATTACH_UNSUPPORTED', 'file input not found');
     var n = Ops.setFileInputFiles(input, list);
     var names = list
@@ -778,10 +807,11 @@
   }
 
   function attachMeta() {
-    var input = findFileInput();
+    var input = findFileInput() || document.querySelector('input#filesUpload');
+    var modeBtn = findModeMenuButton();
     return {
-      supported: !!input,
-      multiple: !!(input && input.multiple),
+      supported: !!(input || modeBtn),
+      multiple: !!(input && input.multiple !== false),
       accept: input && input.getAttribute('accept') ? String(input.getAttribute('accept')).split(',') : []
     };
   }
