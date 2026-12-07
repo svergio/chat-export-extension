@@ -95,7 +95,12 @@ const MSGS = [
   { role: 'user', text: 'hi' },
   { role: 'assistant', text: 'hello' }
 ];
-const toastOf = (win) => (win.document.querySelector('.chat-export-toast') || {}).textContent || '';
+const toastOf = (win) => {
+  const toast = win.document.querySelector('.chat-export-toast');
+  if (!toast) return '';
+  const body = toast.querySelector('.chat-export-toast-body');
+  return (body || toast).textContent || '';
+};
 
 test('incomplete DOM export: the saved toast carries the localized warning', async () => {
   const { win, CE } = coreWithReply({ ok: true, via: 'folder', name: 'a.md', folder: 'Exports' });

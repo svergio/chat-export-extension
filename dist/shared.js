@@ -1106,6 +1106,10 @@
     var toastFadeTimer = null;
     var toastEl = null;
     var toastTranslator = null;
+    var toastPaused = false;
+    var toastHideMs = 2500;
+    var activeExportAbort = null;
+    var pendingDownloadIds = [];
     function setToastTranslator(fn) {
       toastTranslator = typeof fn === "function" ? fn : null;
     }
@@ -1128,11 +1132,19 @@
       if (bar) return bar.getAttribute("data-ce-scheme") || "dark";
       return prefersDarkScheme() ? "dark" : "light";
     }
-    function dismissToast() {
+    function clearToastHideTimer() {
       if (toastHideTimer) {
         clearTimeout(toastHideTimer);
         toastHideTimer = null;
       }
+    }
+    function scheduleToastHide(ms) {
+      clearToastHideTimer();
+      if (toastPaused) return;
+      toastHideTimer = setTimeout(dismissToast, ms == null ? toastHideMs : ms);
+    }
+    function dismissToast() {
+      clearToastHideTimer();
       if (!toastEl) return;
       toastEl.classList.remove("is-visible");
       toastEl.classList.add("is-hiding");
@@ -1142,7 +1154,72 @@
         if (el.parentNode) el.parentNode.removeChild(el);
         if (toastEl === el) toastEl = null;
         toastFadeTimer = null;
+        toastPaused = false;
       }, 200);
+    }
+    function copyText(text) {
+      var value = String(text || "");
+      if (!value) return Promise.resolve(false);
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        return navigator.clipboard.writeText(value).then(
+          function() {
+            return true;
+          },
+          function() {
+            return false;
+          }
+        );
+      }
+      try {
+        var ta = document.createElement("textarea");
+        ta.value = value;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.left = "-9999px";
+        document.body.appendChild(ta);
+        ta.select();
+        var ok2 = document.execCommand("copy");
+        ta.remove();
+        return Promise.resolve(!!ok2);
+      } catch (e3) {
+        return Promise.resolve(false);
+      }
+    }
+    function showDownloadInFolder(downloadId) {
+      if (!downloadId || !runtimeAlive2() || !chrome.runtime.sendMessage) return;
+      try {
+        chrome.runtime.sendMessage({ type: "chat-export-show-download", id: downloadId }, function() {
+          void chrome.runtime.lastError;
+        });
+      } catch (e3) {
+        void e3;
+      }
+    }
+    function cancelPendingDownloads() {
+      if (!pendingDownloadIds.length) return;
+      var ids = pendingDownloadIds.slice();
+      pendingDownloadIds = [];
+      if (!runtimeAlive2() || !chrome.runtime.sendMessage) return;
+      ids.forEach(function(id) {
+        try {
+          chrome.runtime.sendMessage({ type: "chat-export-cancel-download", id }, function() {
+            void chrome.runtime.lastError;
+          });
+        } catch (e3) {
+          void e3;
+        }
+      });
+    }
+    function abortActiveExport() {
+      if (activeExportAbort) {
+        try {
+          activeExportAbort.abort();
+        } catch (e3) {
+          void e3;
+        }
+        activeExportAbort = null;
+      }
+      cancelPendingDownloads();
     }
     var exportWarning = null;
     var EXPORT_WARNING_TTL_MS = 2e4;
@@ -1179,29 +1256,108 @@
       if (!w4 || Date.now() > w4.until) return "";
       return w4.text;
     }
-    function showToast(text) {
-      if (!text || typeof document === "undefined") return;
+    function showToast(text, opts) {
+      opts = opts || {};
+      if (!text && !opts.sticky || typeof document === "undefined") return;
       var warn = takeExportWarning();
-      if (warn) text = text + " \u2014 " + warn;
-      if (toastHideTimer) {
-        clearTimeout(toastHideTimer);
-        toastHideTimer = null;
-      }
+      if (warn && text) text = text + " \u2014 " + warn;
+      clearToastHideTimer();
       if (toastFadeTimer) {
         clearTimeout(toastFadeTimer);
         toastFadeTimer = null;
       }
       if (toastEl && toastEl.parentNode) toastEl.parentNode.removeChild(toastEl);
+      toastPaused = false;
       toastEl = document.createElement("div");
       toastEl.className = "chat-export-toast";
+      if (opts.actions && opts.actions.length) toastEl.classList.add("chat-export-toast--actions");
+      if (opts.sticky) toastEl.classList.add("chat-export-toast--sticky");
       toastEl.setAttribute("data-ce-scheme", toastSchemeFromBar());
-      toastEl.textContent = text;
       toastEl.setAttribute("role", "status");
       toastEl.setAttribute("aria-live", "polite");
-      toastEl.addEventListener("click", function(ev) {
+      var body = document.createElement("div");
+      body.className = "chat-export-toast-body";
+      body.textContent = text || "";
+      toastEl.appendChild(body);
+      var actionsRow = document.createElement("div");
+      actionsRow.className = "chat-export-toast-actions";
+      var hasActions = Array.isArray(opts.actions) && opts.actions.length;
+      if (hasActions) {
+        opts.actions.forEach(function(action) {
+          if (!action || !action.label) return;
+          var btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "chat-export-toast-action";
+          btn.textContent = action.label;
+          btn.addEventListener("click", function(ev) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            try {
+              if (typeof action.onClick === "function") action.onClick();
+            } catch (e3) {
+              void e3;
+            }
+          });
+          actionsRow.appendChild(btn);
+        });
+      }
+      var closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "chat-export-toast-close";
+      closeBtn.setAttribute("aria-label", "Close");
+      closeBtn.textContent = "\xD7";
+      closeBtn.addEventListener("click", function(ev) {
         ev.preventDefault();
         ev.stopPropagation();
+        if (opts.onCancel) {
+          try {
+            opts.onCancel();
+          } catch (e3) {
+            void e3;
+          }
+        }
         dismissToast();
+      });
+      actionsRow.appendChild(closeBtn);
+      toastEl.appendChild(actionsRow);
+      if (!hasActions && !opts.sticky) {
+        body.style.cursor = "pointer";
+        body.addEventListener("click", function(ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          dismissToast();
+        });
+      }
+      toastEl.addEventListener("mouseenter", function() {
+        toastPaused = true;
+        clearToastHideTimer();
+      });
+      toastEl.addEventListener("mouseleave", function() {
+        toastPaused = false;
+        if (!opts.sticky) scheduleToastHide(toastHideMs);
+      });
+      var swipeX0 = null;
+      toastEl.addEventListener("pointerdown", function(ev) {
+        if (ev.button != null && ev.button !== 0) return;
+        swipeX0 = ev.clientX;
+      });
+      toastEl.addEventListener("pointerup", function(ev) {
+        if (swipeX0 == null) return;
+        var dx = ev.clientX - swipeX0;
+        swipeX0 = null;
+        if (dx <= -80) {
+          if (opts.onCancel) {
+            try {
+              opts.onCancel();
+            } catch (e3) {
+              void e3;
+            }
+          }
+          dismissToast();
+        }
+      });
+      toastEl.addEventListener("pointercancel", function() {
+        swipeX0 = null;
       });
       var host = document.getElementById("chat-export-toast-host");
       if (!host) {
@@ -1214,12 +1370,28 @@
       requestAnimationFrame(function() {
         if (toastEl) toastEl.classList.add("is-visible");
       });
-      toastHideTimer = setTimeout(dismissToast, 2500);
+      toastHideMs = opts.sticky ? 0 : hasActions || opts.duration ? opts.duration || 6e3 : 2500;
+      if (!opts.sticky) scheduleToastHide(toastHideMs);
     }
     function exportDisplayName(job, res) {
       if (res && res.name) return String(res.name);
       if (!job || !job.files || !job.files.length) return "chat";
       return String(job.files[0].name || "chat").split("/").pop();
+    }
+    function relativeExportPath(res, job) {
+      var folder = res && res.folder ? String(res.folder) : "";
+      var name = exportDisplayName(job, res);
+      if (folder && name) return folder + "/" + name;
+      return name || folder || "";
+    }
+    function countUnavailableWarnings(opts) {
+      var w4 = opts && opts.warnings || [];
+      var n2 = 0;
+      for (var i3 = 0; i3 < w4.length; i3++) {
+        var s3 = String(w4[i3] || "");
+        if (s3.indexOf("file-bytes-unavailable") === 0 || s3.indexOf("attachment-bytes-unavailable") === 0) n2++;
+      }
+      return n2;
     }
     function notifyExportOutcome(res, job) {
       if (res && res.pending) return;
@@ -1227,62 +1399,101 @@
         showToast(toastText("toast.failed"));
         return;
       }
-      if (res.via === "folder" && res.folder != null && res.name) {
-        showToast(toastText("toast.saved", { folder: res.folder, name: res.name }));
-        return;
+      var actions = [];
+      var pathHint = relativeExportPath(res, job);
+      if (res.via === "downloads" && res.downloadId) {
+        actions.push({
+          label: toastText("toast.showInFolder"),
+          onClick: function() {
+            showDownloadInFolder(res.downloadId);
+          }
+        });
+      } else if ((res.via === "folder" || res.via === "picker") && pathHint) {
+        actions.push({
+          label: toastText("toast.copyPath"),
+          onClick: function() {
+            copyText(pathHint).then(function(ok2) {
+              if (ok2) showToast(toastText("toast.pathCopied", { path: pathHint }), { duration: 2500 });
+            });
+          }
+        });
       }
-      var name = exportDisplayName(job, res);
-      showToast(toastText("toast.downloaded", { name }));
+      var text;
+      if ((res.via === "folder" || res.via === "picker") && res.folder != null && res.name) {
+        text = toastText("toast.saved", { folder: res.folder, name: res.name });
+      } else {
+        text = toastText("toast.downloaded", { name: exportDisplayName(job, res) });
+      }
+      if (res.skipped && res.skipped > 0) {
+        text = text + " \u2014 " + toastText("toast.filesUnavailable", { count: String(res.skipped) });
+      }
+      showToast(text, { actions, duration: actions.length ? 6e3 : 2500 });
     }
     function downloadBlob(filename, data, mime, opts) {
       opts = opts || {};
       var toastOnSuccess = !!opts.toast;
       var toastKey = opts.toastKey || "toast.downloaded";
-      function toastDownloaded() {
+      function toastDownloaded(downloadId) {
         if (!toastOnSuccess) return;
         var name = String(filename || "chat").split("/").pop();
-        showToast(toastText(toastKey, { name }));
+        var actions = downloadId ? [
+          {
+            label: toastText("toast.showInFolder"),
+            onClick: function() {
+              showDownloadInFolder(downloadId);
+            }
+          }
+        ] : [];
+        showToast(toastText(toastKey, { name }), {
+          actions,
+          duration: actions.length ? 6e3 : 2500
+        });
       }
       var send = function(u8) {
         if (!u8 || !u8.length) {
           fallbackAnchorDownload(filename, data, mime);
-          toastDownloaded();
-          return;
+          toastDownloaded(null);
+          return Promise.resolve({ ok: true, via: "downloads" });
         }
         if (!runtimeAlive2() || !chrome.runtime.sendMessage) {
           fallbackAnchorDownload(filename, u8, mime);
-          toastDownloaded();
-          return;
+          toastDownloaded(null);
+          return Promise.resolve({ ok: true, via: "downloads" });
         }
-        try {
-          chrome.runtime.sendMessage(
-            {
-              type: "chat-export-download",
-              filename: String(filename || "chat").replace(/\\/g, "/").replace(/^\/+/, ""),
-              mime: mime || "application/octet-stream",
-              b64: bytesToBase64(u8)
-            },
-            function(res) {
-              if (chrome.runtime.lastError || !res || !res.ok) {
-                fallbackAnchorDownload(filename, u8, mime);
-                toastDownloaded();
-                return;
+        return new Promise(function(resolve) {
+          try {
+            chrome.runtime.sendMessage(
+              {
+                type: "chat-export-download",
+                filename: String(filename || "chat").replace(/\\/g, "/").replace(/^\/+/, ""),
+                mime: mime || "application/octet-stream",
+                b64: bytesToBase64(u8)
+              },
+              function(res) {
+                if (chrome.runtime.lastError || !res || !res.ok) {
+                  fallbackAnchorDownload(filename, u8, mime);
+                  toastDownloaded(null);
+                  resolve({ ok: true, via: "downloads" });
+                  return;
+                }
+                if (res.id) pendingDownloadIds.push(res.id);
+                toastDownloaded(res.id || null);
+                resolve({ ok: true, via: "downloads", downloadId: res.id || null });
               }
-              toastDownloaded();
-            }
-          );
-        } catch (e3) {
-          fallbackAnchorDownload(filename, u8, mime);
-          toastDownloaded();
-        }
+            );
+          } catch (e3) {
+            fallbackAnchorDownload(filename, u8, mime);
+            toastDownloaded(null);
+            resolve({ ok: true, via: "downloads" });
+          }
+        });
       };
       if (typeof Blob !== "undefined" && data instanceof Blob) {
-        data.arrayBuffer().then(function(ab) {
-          send(new Uint8Array(ab));
+        return data.arrayBuffer().then(function(ab) {
+          return send(new Uint8Array(ab));
         });
-        return;
       }
-      send(toUint8(data));
+      return send(toUint8(data));
     }
     function toBytesAsync(data) {
       if (typeof Blob !== "undefined" && data instanceof Blob) {
@@ -1437,6 +1648,40 @@
         });
       });
     }
+    function sanitizePathSegment(name, fallback) {
+      var s3 = String(name || "").replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").replace(/^[\s.]+|[\s.]+$/g, "");
+      return s3 || fallback || "file";
+    }
+    function splitRelPath(relPath) {
+      var parts = String(relPath || "").replace(/\\/g, "/").split("/").map(function(p3) {
+        return p3.trim();
+      }).filter(function(p3) {
+        return p3 && p3 !== "." && p3 !== "..";
+      });
+      if (!parts.length) return { dirs: [], file: "file" };
+      var file = sanitizePathSegment(parts[parts.length - 1], "file");
+      var dirs = [];
+      for (var i3 = 0; i3 < parts.length - 1; i3++) {
+        dirs.push(sanitizePathSegment(parts[i3], "dir"));
+      }
+      return { dirs, file };
+    }
+    function ensureDirPath(rootHandle, dirs) {
+      var chain = Promise.resolve(rootHandle);
+      for (var i3 = 0; i3 < dirs.length; i3++) {
+        (function(seg) {
+          chain = chain.then(function(dir) {
+            return dir.getDirectoryHandle(seg, { create: true });
+          });
+        })(dirs[i3]);
+      }
+      return chain;
+    }
+    function removeQuietly(dirHandle, name, recursive) {
+      if (!dirHandle || !name || typeof dirHandle.removeEntry !== "function") return Promise.resolve();
+      return dirHandle.removeEntry(name, recursive ? { recursive: true } : void 0).catch(function() {
+      });
+    }
     function entryExists(dirHandle, name, kind) {
       var get = kind === "dir" ? dirHandle.getDirectoryHandle(name) : dirHandle.getFileHandle(name);
       return get.then(
@@ -1461,24 +1706,47 @@
       }
       return attempt(0);
     }
-    function writeToDirectory(dirHandle, filename, data, mime) {
-      return uniqueEntryName(dirHandle, filename, "file").then(function(name) {
-        return dirHandle.getFileHandle(name, { create: true }).then(function(handle) {
-          return writeFileHandle(handle, data, mime);
+    function writeToDirectory(dirHandle, filename, data, mime, signal) {
+      if (signal && signal.aborted) return Promise.reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+      var parts = splitRelPath(filename);
+      return ensureDirPath(dirHandle, parts.dirs).then(function(parent) {
+        return uniqueEntryName(parent, parts.file, "file").then(function(name) {
+          return parent.getFileHandle(name, { create: true }).then(function(handle) {
+            return writeFileHandle(handle, data, mime).then(function() {
+              return parts.dirs.concat([name]).join("/");
+            });
+          });
         });
       });
     }
-    function writeToSubdirectory(parentDir, folderName, files) {
-      return uniqueEntryName(parentDir, folderName, "dir").then(function(name) {
+    function writeToSubdirectory(parentDir, folderName, files, signal) {
+      var createdName = null;
+      return uniqueEntryName(parentDir, sanitizePathSegment(folderName, "chat"), "dir").then(function(name) {
+        createdName = name;
         return parentDir.getDirectoryHandle(name, { create: true });
       }).then(function(sub) {
+        var written = [];
         var chain = Promise.resolve();
         files.forEach(function(f3) {
           chain = chain.then(function() {
-            return writeToDirectory(sub, f3.filename, f3.data, f3.mime);
+            if (signal && signal.aborted) {
+              return Promise.reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+            }
+            return writeToDirectory(sub, f3.filename, f3.data, f3.mime, signal).then(function(rel) {
+              written.push(rel);
+            });
           });
         });
-        return chain;
+        return chain.then(function() {
+          return { name: createdName, files: written };
+        });
+      }).catch(function(err) {
+        if (createdName) {
+          return removeQuietly(parentDir, createdName, true).then(function() {
+            throw err;
+          });
+        }
+        throw err;
       });
     }
     function resolvePack(formatCount, packMode, attachmentCount) {
@@ -1569,6 +1837,135 @@
         count++;
       }
       return { files: out, attachmentCount: count };
+    }
+    var ATTACHMENT_MAX_FILE_BYTES = 25 * 1024 * 1024;
+    var ATTACHMENT_MAX_TOTAL_BYTES = 100 * 1024 * 1024;
+    function uniqueAttachmentFilename(displayName, seenNames) {
+      var base = sanitizePathSegment(displayName, "attachment");
+      var candidate = base;
+      var n2 = 1;
+      while (seenNames[candidate]) {
+        var dot = base.lastIndexOf(".");
+        if (dot > 0) candidate = base.slice(0, dot) + " (" + n2 + ")" + base.slice(dot);
+        else candidate = base + " (" + n2 + ")";
+        n2++;
+      }
+      seenNames[candidate] = 1;
+      return candidate;
+    }
+    function byteLengthOf(data) {
+      if (data == null) return 0;
+      if (typeof Blob !== "undefined" && data instanceof Blob) return data.size || 0;
+      if (data instanceof ArrayBuffer) return data.byteLength;
+      if (typeof ArrayBuffer !== "undefined" && ArrayBuffer.isView && ArrayBuffer.isView(data)) return data.byteLength;
+      if (typeof data === "string") {
+        try {
+          return new TextEncoder().encode(data).length;
+        } catch (e3) {
+          return data.length;
+        }
+      }
+      return 0;
+    }
+    function collectAttachmentSidecars(items, fetchBytes, opts) {
+      opts = opts || {};
+      var signal = opts.signal || null;
+      var maxFile = opts.maxFileBytes || ATTACHMENT_MAX_FILE_BYTES;
+      var maxTotal = opts.maxTotalBytes || ATTACHMENT_MAX_TOTAL_BYTES;
+      var list = Array.isArray(items) ? items : [];
+      var seenIds = {};
+      var seenNames = {};
+      var files = [];
+      var warnings = [];
+      var meta = [];
+      var byDisplayName = {};
+      var total = 0;
+      var i3 = 0;
+      function next() {
+        if (i3 >= list.length) {
+          return Promise.resolve({
+            files,
+            warnings,
+            byDisplayName,
+            attachments: meta
+          });
+        }
+        if (signal && signal.aborted) {
+          return Promise.reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+        }
+        var item = list[i3++] || {};
+        var id = String(item.id || item.uuid || "").trim();
+        if (id && seenIds[id]) return next();
+        if (id) seenIds[id] = 1;
+        var displayName = String(item.name || item.file_name || "attachment").trim() || "attachment";
+        var aname = uniqueAttachmentFilename(displayName, seenNames);
+        var arel = "attachments/" + aname;
+        var kind = item.kind || "document";
+        var pushMeta = function(status, size) {
+          meta.push({
+            id: id || null,
+            name: displayName,
+            mime: item.mime || null,
+            size: size || null,
+            kind,
+            status,
+            relPath: status === "bytes" || status === "text" ? arel : null
+          });
+        };
+        if (typeof item.text === "string" && item.text.trim()) {
+          var textBytes = byteLengthOf(item.text);
+          if (textBytes > maxFile || total + textBytes > maxTotal) {
+            warnings.push("attachment-bytes-unavailable:" + aname);
+            pushMeta("name-only", null);
+            return next();
+          }
+          total += textBytes;
+          files.push({
+            filename: arel,
+            data: item.text,
+            mime: item.mime || "text/plain;charset=utf-8"
+          });
+          byDisplayName[displayName] = arel;
+          pushMeta("text", textBytes);
+          return next();
+        }
+        var fetchFn = typeof fetchBytes === "function" ? fetchBytes : null;
+        if (!fetchFn) {
+          warnings.push("file-bytes-unavailable:" + aname);
+          pushMeta("name-only", null);
+          return next();
+        }
+        return Promise.resolve().then(function() {
+          return fetchFn(item);
+        }).then(function(bin) {
+          if (!bin || bin.data == null) {
+            warnings.push("file-bytes-unavailable:" + aname);
+            pushMeta("name-only", null);
+            return next();
+          }
+          var size = byteLengthOf(bin.data);
+          if (size > maxFile || total + size > maxTotal) {
+            warnings.push("file-bytes-unavailable:" + aname);
+            pushMeta("name-only", size);
+            return next();
+          }
+          total += size;
+          files.push({
+            filename: arel,
+            data: bin.data,
+            mime: bin.mime || item.mime || "application/octet-stream"
+          });
+          byDisplayName[displayName] = arel;
+          pushMeta("bytes", size);
+          return next();
+        }).catch(function(err) {
+          if (err && err.name === "AbortError") throw err;
+          warnings.push("file-bytes-unavailable:" + aname);
+          pushMeta("name-only", null);
+          return next();
+        });
+      }
+      return next();
     }
     function openPathPicker(formats, suggestedBase, packMode, attachmentCount) {
       var list = normalizeFormats(formats);
@@ -1679,10 +2076,36 @@
     }
     function exportConversation(opts) {
       var formats = normalizeFormats(opts.formats);
+      var skipped = countUnavailableWarnings(opts);
       setExportWarning(
         [exportWarningText(opts), exportNoteText(opts)].filter(Boolean).join("; ")
       );
+      var controller = opts && opts.signal ? null : typeof AbortController === "function" ? new AbortController() : null;
+      var signal = opts && opts.signal || controller && controller.signal || null;
+      if (controller) activeExportAbort = controller;
+      var savingTimer = null;
+      var showSaving = function() {
+        if (!controller) return;
+        savingTimer = setTimeout(function() {
+          showToast(toastText("toast.saving"), {
+            sticky: true,
+            onCancel: function() {
+              abortActiveExport();
+            }
+          });
+        }, 300);
+      };
+      showSaving();
+      var finish = function(res) {
+        if (savingTimer) clearTimeout(savingTimer);
+        if (activeExportAbort === controller) activeExportAbort = null;
+        if (res && res.ok && skipped > 0) res.skipped = skipped;
+        return res;
+      };
       return buildExportBundle(opts).then(function(bundle) {
+        if (signal && signal.aborted) {
+          throw Object.assign(new Error("aborted"), { name: "AbortError" });
+        }
         var attachN = bundle.attachmentCount || exportAttachmentCount(opts);
         var pack = resolvePack(formats.length, opts.pack, attachN);
         var base = bundle.base;
@@ -1691,48 +2114,98 @@
           notifyExportOutcome({ ok: false });
           return { ok: false, reason: "empty" };
         }
-        if (opts.picked) return writePicked(opts.picked, pack, base, files);
-        return saveDefault(pack, base, files, !!opts.rebind);
+        if (opts.picked) return writePicked(opts.picked, pack, base, files, signal);
+        return saveDefault(pack, base, files, !!opts.rebind, signal);
+      }).then(finish, function(err) {
+        if (savingTimer) clearTimeout(savingTimer);
+        if (activeExportAbort === controller) activeExportAbort = null;
+        if (err && err.name === "AbortError") {
+          showToast(toastText("toast.cancelled"), { duration: 2500 });
+          return { ok: false, reason: "aborted" };
+        }
+        throw err;
       });
     }
-    function writePicked(picked, pack, base, files) {
+    function writePicked(picked, pack, base, files, signal) {
       var wantZip = pack === "zip" || picked.asZip || picked.handles && picked.handles.zip;
       var pickedName = wantZip ? base + ".zip" : files.length === 1 ? files[0].filename : base;
-      var done = function() {
-        notifyExportOutcome({ ok: true, via: "picker", name: pickedName });
-        return { ok: true, via: "picker" };
+      var folderLabel = picked.dir && picked.dir.name ? String(picked.dir.name) : null;
+      var done = function(extra) {
+        var res = Object.assign(
+          { ok: true, via: "picker", name: pickedName, folder: folderLabel },
+          extra || {}
+        );
+        notifyExportOutcome(res, { files });
+        return res;
+      };
+      var fallbackOnError = function(err) {
+        if (err && err.name === "AbortError") throw err;
+        console.warn(
+          "[chat-export] picker write failed, falling back to Downloads:",
+          err && err.name || "Error",
+          err && err.message || err
+        );
+        return saveDefault(pack, base, files, false);
       };
       if (picked.kind === "dir" && picked.dir) {
         if (wantZip && pack !== "folder") {
-          return writeToDirectory(picked.dir, base + ".zip", zipStore(files), BLOB_MIME.zip).then(done);
+          return writeToDirectory(picked.dir, base + ".zip", zipStore(files), BLOB_MIME.zip, signal).then(function(rel) {
+            return done({ name: rel || pickedName, files: [rel || pickedName] });
+          }).catch(fallbackOnError);
         }
-        if (pack === "folder") return writeToSubdirectory(picked.dir, base, files).then(done);
+        if (pack === "folder") {
+          return writeToSubdirectory(picked.dir, base, files, signal).then(function(info) {
+            return done({
+              name: info && info.name || base,
+              folder: folderLabel,
+              files: info && info.files || []
+            });
+          }).catch(fallbackOnError);
+        }
+        var writtenFlat = [];
         var dirChain = Promise.resolve();
         files.forEach(function(f3) {
           dirChain = dirChain.then(function() {
-            return writeToDirectory(picked.dir, f3.filename, f3.data, f3.mime);
+            if (signal && signal.aborted) {
+              return Promise.reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+            }
+            return writeToDirectory(picked.dir, f3.filename, f3.data, f3.mime, signal).then(function(rel) {
+              writtenFlat.push(rel);
+            });
           });
         });
-        return dirChain.then(done);
+        return dirChain.then(function() {
+          return done({ name: writtenFlat[0] || pickedName, files: writtenFlat });
+        }).catch(fallbackOnError);
       }
       if (picked.kind === "files" && picked.handles) {
         if (picked.handles.zip) {
-          return writeFileHandle(picked.handles.zip, zipStore(files), BLOB_MIME.zip).then(done);
+          return writeFileHandle(picked.handles.zip, zipStore(files), BLOB_MIME.zip).then(function() {
+            return done({ name: pickedName });
+          }).catch(fallbackOnError);
         }
         var fileChain = Promise.resolve();
         files.forEach(function(f3) {
           var handle = picked.handles[f3.ext];
           if (!handle) return;
           fileChain = fileChain.then(function() {
+            if (signal && signal.aborted) {
+              return Promise.reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+            }
             return writeFileHandle(handle, f3.data, f3.mime);
           });
         });
-        return fileChain.then(done);
+        return fileChain.then(function() {
+          return done({});
+        }).catch(fallbackOnError);
       }
       return saveDefault(pack, base, files, false);
     }
     var NOT_FOLDER_REASONS = { "too-large": true, error: true, permission: true, "no-folder": true };
-    function saveDefault(pack, base, files, rebind) {
+    function saveDefault(pack, base, files, rebind, signal) {
+      if (signal && signal.aborted) {
+        return Promise.reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+      }
       var job;
       if (pack === "zip") {
         job = { pack: "zip", subdir: null, files: [{ name: base + ".zip", mime: BLOB_MIME.zip, data: zipStore(files) }] };
@@ -1745,6 +2218,9 @@
       }
       job.rebind = rebind;
       return saveViaExtension(job).then(function(res) {
+        if (signal && signal.aborted) {
+          throw Object.assign(new Error("aborted"), { name: "AbortError" });
+        }
         if (res && res.pending) return res;
         if (res && res.ok) {
           notifyExportOutcome(res, job);
@@ -1761,15 +2237,32 @@
         var queueFull = reason === "too-large-to-queue";
         if (queueFull) showToast(toastText("toast.queueFull"));
         var notFolder = !queueFull && NOT_FOLDER_REASONS[reason] === true;
-        job.files.forEach(function(f3, i3) {
-          setTimeout(function() {
-            downloadBlob(prefix + f3.name, f3.data, f3.mime, {
-              toast: !queueFull && i3 === 0,
-              toastKey: notFolder ? "toast.downloadedNotFolder" : null
-            });
-          }, i3 * 250);
+        var downloads = job.files.map(function(f3, i3) {
+          return new Promise(function(resolve) {
+            setTimeout(function() {
+              if (signal && signal.aborted) {
+                resolve({ ok: false, reason: "aborted" });
+                return;
+              }
+              downloadBlob(prefix + f3.name, f3.data, f3.mime, {
+                toast: !queueFull && i3 === 0,
+                toastKey: notFolder ? "toast.downloadedNotFolder" : "toast.downloaded"
+              }).then(resolve, function() {
+                resolve({ ok: true, via: "downloads" });
+              });
+            }, i3 * 250);
+          });
         });
-        return { ok: true, via: "downloads", reason: res && res.reason };
+        return Promise.all(downloads).then(function(parts) {
+          var first = parts && parts[0];
+          return {
+            ok: true,
+            via: "downloads",
+            reason: res && res.reason,
+            downloadId: first && first.downloadId,
+            name: job.files[0] && job.files[0].name
+          };
+        });
       });
     }
     function sleep2(ms) {
@@ -2244,6 +2737,12 @@
       setToastTranslator,
       toastText,
       notifyExportOutcome,
+      abortActiveExport,
+      splitRelPath,
+      sanitizePathSegment,
+      writeToDirectory,
+      writeToSubdirectory,
+      collectAttachmentSidecars,
       zipStore,
       downloadSvg,
       chevronSvg,
@@ -2891,6 +3390,12 @@
     "bar.folder.regrant": "Restore folder access",
     "bar.folder.set": "Set folder",
     "toast.empty": "Nothing to export yet",
+    "toast.saving": "Saving\u2026",
+    "toast.cancelled": "Export cancelled",
+    "toast.copyPath": "Copy path",
+    "toast.pathCopied": "Path copied: {path}",
+    "toast.showInFolder": "Show in Finder",
+    "toast.filesUnavailable": "{count} attachment(s) unavailable",
     "bar.shift.rebind": "new default folder",
     "bar.shift.saveAs": "ask where to save",
     "btn.generate": "Generate",
@@ -3089,6 +3594,12 @@
     "bar.folder.regrant": "\u0412\u043E\u0441\u0441\u0442\u0430\u043D\u043E\u0432\u0438\u0442\u044C \u0434\u043E\u0441\u0442\u0443\u043F \u043A \u043F\u0430\u043F\u043A\u0435",
     "bar.folder.set": "\u0412\u044B\u0431\u0440\u0430\u0442\u044C \u043F\u0430\u043F\u043A\u0443",
     "toast.empty": "\u041F\u043E\u043A\u0430 \u043D\u0435\u0447\u0435\u0433\u043E \u044D\u043A\u0441\u043F\u043E\u0440\u0442\u0438\u0440\u043E\u0432\u0430\u0442\u044C",
+    "toast.saving": "\u0421\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u0438\u0435\u2026",
+    "toast.cancelled": "\u042D\u043A\u0441\u043F\u043E\u0440\u0442 \u043E\u0442\u043C\u0435\u043D\u0451\u043D",
+    "toast.copyPath": "\u041A\u043E\u043F\u0438\u0440\u043E\u0432\u0430\u0442\u044C \u043F\u0443\u0442\u044C",
+    "toast.pathCopied": "\u041F\u0443\u0442\u044C \u0441\u043A\u043E\u043F\u0438\u0440\u043E\u0432\u0430\u043D: {path}",
+    "toast.showInFolder": "\u041F\u043E\u043A\u0430\u0437\u0430\u0442\u044C \u0432 Finder",
+    "toast.filesUnavailable": "\u0432\u043B\u043E\u0436\u0435\u043D\u0438\u0439 \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u043D\u043E: {count}",
     "bar.shift.rebind": "\u043D\u043E\u0432\u0430\u044F \u043F\u0430\u043F\u043A\u0430 \u043F\u043E \u0443\u043C\u043E\u043B\u0447\u0430\u043D\u0438\u044E",
     "bar.shift.saveAs": "\u0441\u043F\u0440\u043E\u0441\u0438\u0442\u044C, \u043A\u0443\u0434\u0430 \u0441\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u044C",
     "btn.generate": "\u0421\u043E\u0437\u0434\u0430\u0442\u044C",
@@ -3287,6 +3798,12 @@
     "bar.folder.regrant": "\u6062\u590D\u6587\u4EF6\u5939\u8BBF\u95EE\u6743\u9650",
     "bar.folder.set": "\u8BBE\u7F6E\u6587\u4EF6\u5939",
     "toast.empty": "\u6682\u65E0\u53EF\u5BFC\u51FA\u7684\u5185\u5BB9",
+    "toast.saving": "\u6B63\u5728\u4FDD\u5B58\u2026",
+    "toast.cancelled": "\u5DF2\u53D6\u6D88\u5BFC\u51FA",
+    "toast.copyPath": "\u590D\u5236\u8DEF\u5F84",
+    "toast.pathCopied": "\u5DF2\u590D\u5236\u8DEF\u5F84\uFF1A{path}",
+    "toast.showInFolder": "\u5728\u8BBF\u8FBE\u4E2D\u663E\u793A",
+    "toast.filesUnavailable": "{count} \u4E2A\u9644\u4EF6\u4E0D\u53EF\u7528",
     "bar.shift.rebind": "\u65B0\u7684\u9ED8\u8BA4\u6587\u4EF6\u5939",
     "bar.shift.saveAs": "\u8BE2\u95EE\u4FDD\u5B58\u4F4D\u7F6E",
     "btn.generate": "\u751F\u6210",
@@ -3485,6 +4002,12 @@
     "bar.folder.regrant": "Restaurar acceso",
     "bar.folder.set": "Elegir carpeta",
     "toast.empty": "Nada que exportar a\xFAn",
+    "toast.saving": "Guardando\u2026",
+    "toast.cancelled": "Exportaci\xF3n cancelada",
+    "toast.copyPath": "Copiar ruta",
+    "toast.pathCopied": "Ruta copiada: {path}",
+    "toast.showInFolder": "Mostrar en Finder",
+    "toast.filesUnavailable": "{count} adjunto(s) no disponible(s)",
     "bar.shift.rebind": "nueva carpeta por defecto",
     "bar.shift.saveAs": "preguntar d\xF3nde guardar",
     "btn.generate": "Generar",
@@ -4415,7 +4938,11 @@
           CE2.showToast(CE2.toastText("toast.apiOnlyFailed"));
           return;
         }
-        console.error("[chat-export]", err);
+        console.warn(
+          "[chat-export] export failed",
+          err && err.name || "Error",
+          err && err.message || err
+        );
         CE2.showToast(CE2.toastText("toast.failed"));
       }).then(() => {
         setBusy(false);
@@ -4925,6 +5452,26 @@
     if (p3.source != null && p3.source !== "") out.source = p3.source;
     if (Array.isArray(p3.exportFiles) && p3.exportFiles.length) out.exportFiles = p3.exportFiles;
     if (typeof p3.attachmentCount === "number") out.attachmentCount = p3.attachmentCount;
+    if (Array.isArray(out.messages)) {
+      out.messages = out.messages.map(function(m3) {
+        if (!m3 || typeof m3 !== "object") return m3;
+        if (!Array.isArray(m3.attachments) || !m3.attachments.length) return m3;
+        return Object.assign({}, m3, {
+          attachments: m3.attachments.map(function(a3) {
+            if (!a3 || typeof a3 !== "object") return a3;
+            return {
+              id: a3.id == null ? null : String(a3.id),
+              name: String(a3.name || "file"),
+              mime: a3.mime == null ? null : String(a3.mime),
+              size: typeof a3.size === "number" ? a3.size : null,
+              kind: a3.kind || "generated",
+              status: a3.status || "name-only",
+              relPath: a3.relPath == null ? null : String(a3.relPath)
+            };
+          })
+        });
+      });
+    }
     return out;
   }
   function loadPayload(entry, args, ctx) {

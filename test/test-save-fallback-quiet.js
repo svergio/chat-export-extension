@@ -103,7 +103,7 @@ test('too-large-to-queue falls back to Downloads with its own localized toast', 
   assert.equal(res.reason, 'too-large-to-queue');
   const toast = win.document.querySelector('.chat-export-toast');
   assert.ok(toast, 'toast missing');
-  assert.equal(toast.textContent, en['toast.queueFull']);
+  assert.equal(toast.querySelector('.chat-export-toast-body').textContent, en['toast.queueFull']);
 });
 
 test('slugTitle cuts long titles by code points, never half an emoji', () => {

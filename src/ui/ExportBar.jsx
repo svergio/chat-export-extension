@@ -667,7 +667,11 @@ function ExportBarInner({ options }) {
           CE.showToast(CE.toastText('toast.apiOnlyFailed'));
           return;
         }
-        console.error('[chat-export]', err);
+        console.warn(
+          '[chat-export] export failed',
+          (err && err.name) || 'Error',
+          (err && err.message) || err
+        );
         CE.showToast(CE.toastText('toast.failed'));
       })
       .then(() => {

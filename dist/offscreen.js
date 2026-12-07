@@ -74,6 +74,20 @@
     const s = String(name || "").replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").replace(/^[\s.]+|[\s.]+$/g, "");
     return s || fallback;
   }
+  function splitRelPath(relPath) {
+    const parts = String(relPath || "").replace(/\\/g, "/").split("/").map((p) => p.trim()).filter((p) => p && p !== "." && p !== "..");
+    if (!parts.length) return { dirs: [], file: "file" };
+    const file = safeName(parts[parts.length - 1], "file");
+    const dirs = parts.slice(0, -1).map((p) => safeName(p, "dir"));
+    return { dirs, file };
+  }
+  async function ensureDirPath(root, dirs) {
+    let dir = root;
+    for (const seg of dirs) {
+      dir = await dir.getDirectoryHandle(seg, { create: true });
+    }
+    return dir;
+  }
   async function exists(dir, name, kind) {
     try {
       if (kind === "dir") await dir.getDirectoryHandle(name);
@@ -100,21 +114,11 @@
     for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
     return out;
   }
-  async function writeFile(dir, name, file) {
-    const fh = await dir.getFileHandle(name, { create: true });
-    const w = await fh.createWritable();
-    try {
-      await w.write(new Blob([b64ToBytes(file.b64)], { type: file.mime || "application/octet-stream" }));
-      await w.close();
-    } catch (e) {
-      try {
-        await w.abort();
-      } catch (e2) {
-        void e2;
-      }
-      throw e;
-    }
-    return name;
+  async function prepareWritePath(dir, name) {
+    const parts = splitRelPath(name);
+    const parent = await ensureDirPath(dir, parts.dirs);
+    const unique = await uniqueName(parent, parts.file, "file");
+    return { parent, unique, rel: parts.dirs.concat([unique]).join("/"), top: parts.dirs[0] || unique };
   }
   var writeLock = Promise.resolve();
   function serial(fn) {
@@ -149,13 +153,29 @@
         dir = await root.getDirectoryHandle(written, { create: true });
       }
       for (const f of files) {
-        const name = await uniqueName(dir, safeName(f.name, "chat"), "file");
-        names.push(name);
-        await writeFile(dir, name, f);
+        const prepared = await prepareWritePath(dir, f.name);
+        names.push(prepared.rel);
+        const fh = await prepared.parent.getFileHandle(prepared.unique, { create: true });
+        const w = await fh.createWritable();
+        try {
+          await w.write(new Blob([b64ToBytes(f.b64)], { type: f.mime || "application/octet-stream" }));
+          await w.close();
+        } catch (e) {
+          try {
+            await w.abort();
+          } catch (e2) {
+            void e2;
+          }
+          throw e;
+        }
       }
     } catch (e) {
       if (written) await removeQuietly(root, written, true);
-      else for (const n of names) await removeQuietly(dir, n, false);
+      else {
+        const tops = /* @__PURE__ */ new Set();
+        for (const n of names) tops.add(String(n).split("/")[0]);
+        for (const top of tops) await removeQuietly(dir, top, true);
+      }
       throw e;
     }
     return { ok: true, folder: root.name, name: written || names[0] || null, files: names };
