@@ -60,7 +60,8 @@ const PLATFORM_START = {
   kimi: 'https://www.kimi.ai/',
   zai: 'https://chat.z.ai/',
   minimax: 'https://agent.minimax.io/',
-  janitorai: 'https://janitorai.com/'
+  // Prefer chats index over marketing landing; create still requires an open character chat.
+  janitorai: 'https://janitorai.com/chats'
 };
 
 const PLATFORM_CONTENT = {

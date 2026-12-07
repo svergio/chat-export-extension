@@ -6,19 +6,19 @@ import {
   normalizeSettings
 } from '../src/settings.js';
 
-test('janitorai is extension-only and never on MCP wire platform list', () => {
-  assert.equal(isWirePlatform('janitorai'), false);
+test('janitorai is on MCP wire platform list after admission', () => {
+  assert.equal(isWirePlatform('janitorai'), true);
   assert.equal(isWirePlatform('chatgpt'), true);
   const wire = platformsEnabledForWire(
     normalizeSettings({
       platforms: {
         chatgpt: true,
         janitorai: true,
-        minimax: true
+        grok: false
       }
     })
   );
+  assert.ok(wire.includes('janitorai'));
   assert.ok(wire.includes('chatgpt'));
-  assert.ok(wire.includes('minimax'));
-  assert.ok(!wire.includes('janitorai'));
+  assert.ok(!wire.includes('grok'));
 });

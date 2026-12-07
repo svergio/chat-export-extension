@@ -23,8 +23,8 @@ export const PLATFORMS = Object.freeze([
   'janitorai'
 ]);
 
-/** Extension bar-only ids — not in protocol / MCP wire hello. */
-export const EXTENSION_ONLY_PLATFORMS = Object.freeze(['janitorai']);
+/** Extension bar-only ids — not in protocol / MCP wire hello. (empty: JanitorAI is MCP-admitted) */
+export const EXTENSION_ONLY_PLATFORMS = Object.freeze([]);
 
 export const UI_SKINS = Object.freeze([
   'chatgpt',

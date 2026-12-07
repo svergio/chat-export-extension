@@ -444,7 +444,7 @@
     "minimax",
     "janitorai"
   ]);
-  var EXTENSION_ONLY_PLATFORMS = Object.freeze(["janitorai"]);
+  var EXTENSION_ONLY_PLATFORMS = Object.freeze([]);
   var UI_SKINS = Object.freeze([
     "chatgpt",
     "grok",

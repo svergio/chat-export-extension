@@ -20,7 +20,7 @@
     "minimax",
     "janitorai"
   ]);
-  var EXTENSION_ONLY_PLATFORMS = Object.freeze(["janitorai"]);
+  var EXTENSION_ONLY_PLATFORMS = Object.freeze([]);
   var UI_SKINS = Object.freeze([
     "chatgpt",
     "grok",
@@ -343,7 +343,8 @@
     kimi: "https://www.kimi.ai/",
     zai: "https://chat.z.ai/",
     minimax: "https://agent.minimax.io/",
-    janitorai: "https://janitorai.com/"
+    // Prefer chats index over marketing landing; create still requires an open character chat.
+    janitorai: "https://janitorai.com/chats"
   };
   var PLATFORM_CONTENT = {
     chatgpt: ["vendor/fontkit.umd.min.js", "vendor/pdf-lib.min.js", "dist/shared.js", "content/chatgpt.js"],

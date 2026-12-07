@@ -938,6 +938,32 @@
     return null;
   }
 
+  async function renameChat(chatId, title) {
+    var name = String(title || '').trim();
+    if (!name || !chatId) return false;
+    var bodies = [
+      { summary: name },
+      { name: name },
+      { chat_name: name },
+      { title: name },
+      { chat: { summary: name } },
+      { chat: { name: name } }
+    ];
+    var i;
+    for (i = 0; i < bodies.length; i++) {
+      var res = await apiFetch('/hampter/chats/' + encodeURIComponent(chatId), {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(bodies[i])
+      });
+      if (res.status === 401 || res.status === 403) rpcErr('UNAUTHORIZED', 'rename ' + res.status);
+      if (res.status === 404) rpcErr('NOT_FOUND', 'conversation not found: ' + chatId);
+      if (res.status === 405 || res.status === 501) continue;
+      if (res.ok) return true;
+    }
+    return false;
+  }
+
   async function ensureComposerForCreate() {
     if (visible(findComposerInput())) {
       var neu = findNewChatControl();
@@ -956,7 +982,7 @@
     }
     rpcErr(
       'HOST_ERROR',
-      'composer not found — open a character chat on JanitorAI before create'
+      'composer not found — open a character chat on JanitorAI before create (tabs.ensure alone is not enough)'
     );
   }
 
@@ -1133,6 +1159,10 @@
         try {
           var text = String((args && args.text) || '').trim();
           if (!text) rpcErr('BAD_REQUEST', 'text is required');
+          var title = '';
+          if (args && args.title != null && String(args.title).trim()) {
+            title = Ops.testTitle ? Ops.testTitle(args.title) : String(args.title).trim();
+          }
           await ensureComposerForCreate();
           var before = turnCount();
           await submitComposer(text);
@@ -1146,10 +1176,31 @@
           try {
             await waitForReply(before);
           } catch (e) {}
+          if (title) await renameChat(chatId, title);
           return {
             platform: PLATFORM,
             chatId: chatId,
-            title: findTitle(),
+            title: title || findTitle(),
+            url: chatUrl(chatId),
+            updatedAt: new Date().toISOString()
+          };
+        } catch (err) {
+          hostErr(err);
+        }
+      },
+      rename: async function (args) {
+        try {
+          var chatId = args && args.chatId ? String(args.chatId) : '';
+          var title = String((args && args.title) || '').trim();
+          if (!chatId) rpcErr('BAD_REQUEST', 'chatId required');
+          if (!title) rpcErr('BAD_REQUEST', 'title is required');
+          requireToken();
+          var ok = await renameChat(chatId, title);
+          if (!ok) rpcErr('HOST_ERROR', 'JanitorAI rename unavailable for: ' + chatId);
+          return {
+            platform: PLATFORM,
+            chatId: chatId,
+            title: title,
             url: chatUrl(chatId),
             updatedAt: new Date().toISOString()
           };
