@@ -9,6 +9,7 @@ const OP_HOOKS = [
   'containers',
   'containerChats',
   'containerCreate',
+  'containerUpdate',
   'containerDelete',
   'containerMoveChat',
   'askSelection',

@@ -660,7 +660,7 @@
     if (thinking) toggles.push({ id: 'thinking_mode', label: labelOf(thinking) || 'thinking', kind: 'toggle' });
     return {
       platform: 'qwen',
-      projectsSupported: true,
+      projectsSupported: false,
       models: models,
       modes: [],
       toggles: toggles,
@@ -702,7 +702,7 @@
       var models = await fetchModelsFromApi();
       return {
         platform: 'qwen',
-        projectsSupported: true,
+        projectsSupported: false,
         models: models,
         modes: [],
         toggles: toggles,

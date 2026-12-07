@@ -530,10 +530,6 @@
     rpcErr('HOST_ERROR', (err && err.message) || String(err || 'host error'));
   }
 
-  function projectsGuard() {
-    rpcErr('PROJECTS_DISABLED', 'Projects are not supported on ' + PLATFORM, { supported: false });
-  }
-
   function cookieValue(name) {
     try {
       var m = document.cookie.match(new RegExp('(?:^|; )' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '=([^;]*)'));
@@ -1836,18 +1832,6 @@
       },
       containers: async function () {
         return { items: [], nextCursor: null };
-      },
-      containerChats: async function () {
-        projectsGuard();
-      },
-      containerCreate: async function () {
-        projectsGuard();
-      },
-      containerDelete: async function () {
-        projectsGuard();
-      },
-      containerMoveChat: async function () {
-        projectsGuard();
       }
     }
   });

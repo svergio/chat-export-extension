@@ -4498,6 +4498,7 @@
     "containers",
     "containerChats",
     "containerCreate",
+    "containerUpdate",
     "containerDelete",
     "containerMoveChat",
     "askSelection",
@@ -4786,6 +4787,7 @@
     "containers.list": "containers",
     "containers.chats": "containerChats",
     "containers.create": "containerCreate",
+    "containers.update": "containerUpdate",
     "containers.delete": "containerDelete",
     "containers.move_chat": "containerMoveChat",
     "chats.ask_selection": "askSelection",
@@ -4883,7 +4885,7 @@
       if (op === "containers.list" || op === "containers.chats") {
         return { items: [], nextCursor: null };
       }
-      if (op === "containers.create" || op === "containers.delete" || op === "containers.move_chat") {
+      if (op === "containers.create" || op === "containers.update" || op === "containers.delete" || op === "containers.move_chat") {
         throw new RpcError("HOST_ERROR", "not implemented");
       }
       if (op === "chats.side_ask") {

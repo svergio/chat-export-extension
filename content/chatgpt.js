@@ -604,6 +604,20 @@
     return null;
   }
 
+  async function gizmoPatchFields(containerId) {
+    var res = await apiFetch('/gizmos/' + encodeURIComponent(containerId));
+    if (res.status === 404) rpcErr('NOT_FOUND', 'project not found: ' + containerId);
+    if (!res.ok) await failFromResponse(res, 'project get');
+    var data = await res.json();
+    var g = (data && data.gizmo) || data || {};
+    var display = g.display || {};
+    return {
+      instructions: typeof g.instructions === 'string' ? g.instructions : '',
+      emoji: display.emoji || '',
+      theme: display.theme || ''
+    };
+  }
+
   function domProjectChats(container) {
     var out = [];
     var seen = {};
@@ -1700,6 +1714,46 @@
               containerType: 'project',
               title: name,
               url: projectUrl(id),
+              updatedAt: new Date().toISOString()
+            }
+          );
+        } catch (err) {
+          hostErr(err);
+        }
+      },
+      containerUpdate: async function (args) {
+        try {
+          var containerId = args && args.containerId ? String(args.containerId) : '';
+          if (!containerId) rpcErr('BAD_REQUEST', 'containerId required');
+          var hasName = args && args.name != null && String(args.name).trim() !== '';
+          var hasInstructions = args && args.instructions != null;
+          if (!hasName && !hasInstructions) rpcErr('BAD_REQUEST', 'name or instructions required');
+          var container = await findProject(containerId);
+          if (!container) rpcErr('NOT_FOUND', 'project not found: ' + containerId);
+          var meta = await gizmoPatchFields(containerId);
+          var body = {
+            name: hasName ? String(args.name).trim() : container.title,
+            instructions: hasInstructions ? String(args.instructions) : meta.instructions,
+            emoji: meta.emoji,
+            theme: meta.theme
+          };
+          var res = await apiFetch('/projects/' + encodeURIComponent(containerId), {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+          });
+          if (res.status === 401 || res.status === 403) rpcErr('UNAUTHORIZED', 'update project ' + res.status);
+          if (res.status === 404) rpcErr('NOT_FOUND', 'project not found: ' + containerId);
+          if (res.status === 429) rpcErr('RATE_LIMIT', 'update project rate limited', { retryable: true, kind: 'http' });
+          if (!res.ok) await failFromResponse(res, 'update project');
+          var updated = await findProject(containerId);
+          return (
+            updated || {
+              platform: 'chatgpt',
+              containerId: containerId,
+              containerType: 'project',
+              title: body.name,
+              url: projectUrl(containerId),
               updatedAt: new Date().toISOString()
             }
           );

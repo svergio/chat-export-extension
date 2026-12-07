@@ -403,6 +403,69 @@
     };
   }
 
+  function projectUrl(id) {
+    return location.origin + '/project/' + encodeURIComponent(String(id));
+  }
+
+  function toProject(row) {
+    if (!row || !row.id) return null;
+    return {
+      platform: 'zai',
+      containerId: String(row.id),
+      containerType: 'project',
+      title: row.name || String(row.id),
+      url: projectUrl(row.id),
+      updatedAt: Ops.toIso ? Ops.toIso(row.updated_at || row.updatedAt) : null,
+      chatCount: typeof row.chat_count === 'number' ? row.chat_count : undefined
+    };
+  }
+
+  function toProjectChat(row, container) {
+    var chat = toChat(row);
+    chat.containerType = 'project';
+    chat.containerId = container.containerId;
+    if (container.title) chat.containerTitle = container.title;
+    return chat;
+  }
+
+  async function apiProjects() {
+    requireToken();
+    var res = await apiFetch('/api/v1/projects');
+    if (res.status === 401 || res.status === 403) rpcErr('UNAUTHORIZED', 'projects ' + res.status);
+    if (!res.ok) await failFromResponse(res, 'projects');
+    var raw = await res.json();
+    if (!Array.isArray(raw)) raw = (raw && (raw.data || raw.items)) || [];
+    var items = [];
+    var i;
+    for (i = 0; i < raw.length; i++) {
+      var p = toProject(raw[i]);
+      if (p) items.push(p);
+    }
+    return items;
+  }
+
+  async function findProject(containerId) {
+    var all = await apiProjects();
+    var i;
+    for (i = 0; i < all.length; i++) {
+      if (all[i].containerId === containerId) return all[i];
+    }
+    var res = await apiFetch('/api/v1/projects/' + encodeURIComponent(containerId));
+    if (res.status === 404) return null;
+    if (res.status === 401 || res.status === 403) rpcErr('UNAUTHORIZED', 'project ' + res.status);
+    if (!res.ok) await failFromResponse(res, 'project');
+    return toProject(await res.json());
+  }
+
+  async function fetchProjectRecord(containerId) {
+    requireToken();
+    var res = await apiFetch('/api/v1/projects/' + encodeURIComponent(containerId));
+    if (res.status === 404) rpcErr('NOT_FOUND', 'project not found: ' + containerId);
+    if (res.status === 401 || res.status === 403) rpcErr('UNAUTHORIZED', 'project ' + res.status);
+    if (!res.ok) await failFromResponse(res, 'project');
+    return await res.json();
+  }
+
   function listFromDom(query) {
     var links = document.querySelectorAll('a[href*="/c/"]');
     var seen = {};
@@ -1028,7 +1091,7 @@
     }
     return {
       platform: 'zai',
-      projectsSupported: false,
+      projectsSupported: true,
       models: models,
       modes: modes,
       toggles: [],
@@ -1244,6 +1307,160 @@
             url: chatUrl(chatId),
             updatedAt: new Date().toISOString()
           };
+        } catch (err) {
+          hostErr(err);
+        }
+      },
+      containers: async function (args) {
+        try {
+          var limit = Ops.clampLimit ? Ops.clampLimit(args && args.limit) : 20;
+          var items = (await apiProjects()).filter(function (c) {
+            return Ops.matchQuery ? Ops.matchQuery(c.title, args && args.query) : true;
+          });
+          return { items: items.slice(0, limit), nextCursor: null };
+        } catch (err) {
+          hostErr(err);
+        }
+      },
+      containerChats: async function (args) {
+        try {
+          var containerId = args && args.containerId ? String(args.containerId) : '';
+          if (!containerId) rpcErr('BAD_REQUEST', 'containerId required');
+          var container = await findProject(containerId);
+          if (!container) rpcErr('NOT_FOUND', 'project not found: ' + containerId);
+          var limit = Ops.clampLimit ? Ops.clampLimit(args && args.limit) : 20;
+          var page = 1;
+          if (args && args.cursor != null && String(args.cursor) !== '') {
+            page = Math.max(1, parseInt(String(args.cursor), 10) || 1);
+          }
+          var res = await apiFetch(
+            '/api/v1/projects/' +
+              encodeURIComponent(containerId) +
+              '/chats?page=' +
+              encodeURIComponent(String(page)) +
+              '&type=all'
+          );
+          if (res.status === 401 || res.status === 403) rpcErr('UNAUTHORIZED', 'project chats ' + res.status);
+          if (res.status === 404) rpcErr('NOT_FOUND', 'project not found: ' + containerId);
+          if (!res.ok) await failFromResponse(res, 'project chats');
+          var raw = await res.json();
+          if (!Array.isArray(raw)) raw = (raw && (raw.data || raw.chats || raw.items)) || [];
+          var items = [];
+          var i;
+          for (i = 0; i < raw.length && items.length < limit; i++) {
+            if (!raw[i]) continue;
+            var chat = toProjectChat(raw[i], container);
+            if (Ops.matchQuery && !Ops.matchQuery(chat.title, args && args.query)) continue;
+            items.push(chat);
+          }
+          var nextCursor = raw.length >= limit ? String(page + 1) : null;
+          return { items: items, nextCursor: nextCursor };
+        } catch (err) {
+          hostErr(err);
+        }
+      },
+      containerCreate: async function (args) {
+        try {
+          requireToken();
+          var name = String((args && args.name) || '').trim();
+          if (!name) rpcErr('BAD_REQUEST', 'name required');
+          var instructions = String((args && args.instructions) || '').trim();
+          var res = await apiFetch('/api/v1/projects', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: name, instructions: instructions })
+          });
+          if (res.status === 401 || res.status === 403) rpcErr('UNAUTHORIZED', 'project create ' + res.status);
+          if (!res.ok) await failFromResponse(res, 'project create');
+          var data = await res.json();
+          var created = toProject(data);
+          if (!created) rpcErr('HOST_ERROR', 'project id missing after create');
+          return created;
+        } catch (err) {
+          hostErr(err);
+        }
+      },
+      containerUpdate: async function (args) {
+        try {
+          requireToken();
+          var containerId = args && args.containerId ? String(args.containerId) : '';
+          if (!containerId) rpcErr('BAD_REQUEST', 'containerId required');
+          var hasName = args && args.name != null && String(args.name).trim() !== '';
+          var hasInstructions = args && args.instructions != null;
+          if (!hasName && !hasInstructions) rpcErr('BAD_REQUEST', 'name or instructions required');
+          var cur = await fetchProjectRecord(containerId);
+          var body = {
+            name: hasName ? String(args.name).trim() : cur.name || containerId,
+            description: cur.description != null ? cur.description : '',
+            instructions: hasInstructions ? String(args.instructions) : cur.instructions || ''
+          };
+          var res = await apiFetch('/api/v1/projects/' + encodeURIComponent(containerId), {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+          });
+          if (res.status === 404) rpcErr('NOT_FOUND', 'project not found: ' + containerId);
+          if (res.status === 401 || res.status === 403) rpcErr('UNAUTHORIZED', 'project update ' + res.status);
+          if (!res.ok) await failFromResponse(res, 'project update');
+          var data = await res.json();
+          return toProject(data) || {
+            platform: 'zai',
+            containerId: containerId,
+            containerType: 'project',
+            title: body.name,
+            url: projectUrl(containerId),
+            updatedAt: new Date().toISOString()
+          };
+        } catch (err) {
+          hostErr(err);
+        }
+      },
+      containerDelete: async function (args) {
+        try {
+          requireToken();
+          var containerId = args && args.containerId ? String(args.containerId) : '';
+          if (!containerId) rpcErr('BAD_REQUEST', 'containerId required');
+          var container = await findProject(containerId);
+          if (!container) rpcErr('NOT_FOUND', 'project not found: ' + containerId);
+          if (args && args.name && String(args.name).trim() !== container.title) {
+            rpcErr('BAD_REQUEST', 'name does not match project title');
+          }
+          var res = await apiFetch('/api/v1/projects/' + encodeURIComponent(containerId), { method: 'DELETE' });
+          if (res.status === 404) rpcErr('NOT_FOUND', 'project not found: ' + containerId);
+          if (res.status === 401 || res.status === 403) rpcErr('UNAUTHORIZED', 'project delete ' + res.status);
+          if (!(res.status >= 200 && res.status < 300)) await failFromResponse(res, 'project delete');
+          return { deleted: true, containerId: containerId };
+        } catch (err) {
+          hostErr(err);
+        }
+      },
+      containerMoveChat: async function (args) {
+        try {
+          requireToken();
+          var chatId = args && args.chatId ? String(args.chatId) : '';
+          if (!chatId) rpcErr('BAD_REQUEST', 'chatId required');
+          var containerId =
+            args && args.containerId != null && String(args.containerId) !== ''
+              ? String(args.containerId)
+              : null;
+          if (containerId) {
+            var container = await findProject(containerId);
+            if (!container) rpcErr('NOT_FOUND', 'project not found: ' + containerId);
+          }
+          var res = await apiFetch('/api/v1/chats/' + encodeURIComponent(chatId) + '/project', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ project_id: containerId })
+          });
+          if (res.status === 404) rpcErr('NOT_FOUND', 'conversation not found: ' + chatId);
+          if (res.status === 401 || res.status === 403) rpcErr('UNAUTHORIZED', 'move chat ' + res.status);
+          if (!res.ok) await failFromResponse(res, 'move chat');
+          var chat = toChat((await res.json()) || { id: chatId });
+          if (containerId) {
+            chat.containerType = 'project';
+            chat.containerId = containerId;
+          }
+          return chat;
         } catch (err) {
           hostErr(err);
         }

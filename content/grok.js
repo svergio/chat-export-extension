@@ -654,20 +654,31 @@
   async function ensureChatSidebarLink(chatId) {
     var link = chatSidebarLink(chatId);
     if (link && visible(link)) return link;
+    await openSidebarIfCollapsed();
     if (onProjectPage()) await recoverProjectSidebar();
+    else await goHomeForSidebar();
     link = chatSidebarLink(chatId);
     if (link && visible(link)) return link;
-    if (onProjectPage()) {
-      link = await Ops.waitFor(
-        function () {
-          var l = chatSidebarLink(chatId);
-          return l && visible(l) ? l : null;
-        },
-        { timeoutMs: 12000, message: 'chat not visible in sidebar: ' + chatId }
-      ).catch(function () {
-        return null;
-      });
+    if (currentChatId() !== chatId) {
+      if (Ops.softNavigate) Ops.softNavigate('/c/' + chatId);
+      else {
+        history.pushState({}, '', '/c/' + chatId);
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      }
+      await Ops.sleep(450);
+      await openSidebarIfCollapsed();
     }
+    link = chatSidebarLink(chatId);
+    if (link && visible(link)) return link;
+    link = await Ops.waitFor(
+      function () {
+        var l = chatSidebarLink(chatId);
+        return l && visible(l) ? l : null;
+      },
+      { timeoutMs: 12000, message: 'chat not visible in sidebar: ' + chatId }
+    ).catch(function () {
+      return null;
+    });
     return link;
   }
 
@@ -1669,6 +1680,42 @@
               containerType: 'project',
               title: name,
               url: projectUrl(id),
+              updatedAt: new Date().toISOString()
+            }
+          );
+        } catch (err) {
+          hostErr(err);
+        }
+      },
+      containerUpdate: async function (args) {
+        try {
+          var containerId = args && args.containerId ? String(args.containerId) : '';
+          if (!containerId) rpcErr('BAD_REQUEST', 'containerId required');
+          var hasName = args && args.name != null && String(args.name).trim() !== '';
+          var hasInstructions = args && args.instructions != null;
+          if (!hasName && !hasInstructions) rpcErr('BAD_REQUEST', 'name or instructions required');
+          var container = await findProject(containerId);
+          if (!container) rpcErr('NOT_FOUND', 'project not found: ' + containerId);
+          var body = {};
+          if (hasName) body.name = String(args.name).trim();
+          if (hasInstructions) body.instructions = String(args.instructions);
+          var res = await apiFetch('/rest/workspaces/' + encodeURIComponent(containerId), {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+          });
+          if (res.status === 401 || res.status === 403) rpcErr('UNAUTHORIZED', 'update project ' + res.status);
+          if (res.status === 404) rpcErr('NOT_FOUND', 'project not found: ' + containerId);
+          if (res.status === 429) rpcErr('RATE_LIMIT', 'update project rate limited', { retryable: true, kind: 'http' });
+          if (!res.ok) await failFromResponse(res, 'update project');
+          var found = await findProject(containerId);
+          return (
+            found || {
+              platform: 'grok',
+              containerId: containerId,
+              containerType: 'project',
+              title: hasName ? body.name : container.title,
+              url: projectUrl(containerId),
               updatedAt: new Date().toISOString()
             }
           );

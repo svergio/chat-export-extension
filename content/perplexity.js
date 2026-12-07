@@ -771,14 +771,9 @@
       var cur = findModel();
       if (cur) models.push({ id: Ops.normalizeId ? Ops.normalizeId(cur) : cur, label: cur, kind: 'model' });
     }
-    var projectsSupported = false;
-    try {
-      var cp = await apiFetch('/rest/collections/list_user_collections' + API_QS);
-      if (cp.ok) projectsSupported = true;
-    } catch (ePr) {}
     return {
       platform: 'perplexity',
-      projectsSupported: projectsSupported,
+      projectsSupported: false,
       models: models,
       modes: [{ id: 'search', label: 'Search', kind: 'mode' }],
       toggles: [],

@@ -1049,6 +1049,49 @@
           hostErr(err);
         }
       },
+      containerUpdate: async function (args) {
+        try {
+          var containerId = args && args.containerId ? String(args.containerId) : '';
+          if (!containerId) rpcErr('BAD_REQUEST', 'containerId required');
+          var hasName = args && args.name != null && String(args.name).trim() !== '';
+          var hasInstructions = args && args.instructions != null;
+          if (!hasName && !hasInstructions) rpcErr('BAD_REQUEST', 'name or instructions required');
+          var curRes = await apiFetch('/projects/' + encodeURIComponent(containerId));
+          if (curRes.status === 404) rpcErr('NOT_FOUND', 'project not found: ' + containerId);
+          if (curRes.status === 401 || curRes.status === 403) rpcErr('UNAUTHORIZED', 'project get ' + curRes.status);
+          if (!curRes.ok) {
+            var curBody = await curRes.text();
+            rpcErr('HOST_ERROR', 'project get ' + curRes.status + ' ' + curBody.slice(0, 160));
+          }
+          var cur = await curRes.json();
+          var body = {
+            name: hasName ? String(args.name).trim() : cur.name || cur.title || containerId,
+            description: cur.description != null ? cur.description : '',
+            prompt_template:
+              hasInstructions ? String(args.instructions) : cur.prompt_template || cur.instructions || ''
+          };
+          var res = await apiFetch('/projects/' + encodeURIComponent(containerId), {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+          });
+          if (res.status === 404) rpcErr('NOT_FOUND', 'project not found: ' + containerId);
+          if (res.status === 401 || res.status === 403) rpcErr('UNAUTHORIZED', 'project update ' + res.status);
+          if (!(res.status >= 200 && res.status < 300)) {
+            var t = await res.text();
+            rpcErr('HOST_ERROR', 'project update ' + res.status + ' ' + t.slice(0, 160));
+          }
+          return {
+            platform: 'claude',
+            containerId: containerId,
+            containerType: 'project',
+            title: body.name,
+            url: location.origin + '/project/' + encodeURIComponent(containerId)
+          };
+        } catch (err) {
+          hostErr(err);
+        }
+      },
       containerCreate: async function (args) {
         try {
           var name = String((args && args.name) || '').trim();

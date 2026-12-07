@@ -22,10 +22,6 @@
     throw new CE.RpcError(code, message, details);
   }
 
-  function rejectProjects() {
-    rpcErr('PROJECTS_DISABLED', 'Projects are not supported on ' + platform, { supported: false });
-  }
-
   function hostErr(err) {
     if (err && err.code && CE.RpcError && err instanceof CE.RpcError) throw err;
     rpcErr('HOST_ERROR', (err && err.message) || String(err || 'host error'));
@@ -1519,18 +1515,6 @@
       },
       containers: async function () {
         return { items: [], nextCursor: null };
-      },
-      containerChats: async function () {
-        rejectProjects();
-      },
-      containerCreate: async function () {
-        rejectProjects();
-      },
-      containerDelete: async function () {
-        rejectProjects();
-      },
-      containerMoveChat: async function () {
-        rejectProjects();
       },
       hostState: function () {
         var ta = findChatTextarea();

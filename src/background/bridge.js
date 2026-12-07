@@ -43,6 +43,7 @@ const DESTRUCTIVE_OPS = {
 };
 const PROJECT_OPS = {
   'containers.create': true,
+  'containers.update': true,
   'containers.delete': true,
   'containers.move_chat': true
 };
