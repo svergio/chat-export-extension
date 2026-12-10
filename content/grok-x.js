@@ -5,11 +5,14 @@
   if (!CE || !CE.definePlatform) return;
 
   var PLATFORM = 'grok-x';
-  var COPY_SEL = 'button[aria-label="Копировать текст"], button[aria-label="Copy text"]';
+  var COPY_SEL =
+    'button[aria-label="Копировать текст"], button[aria-label="Copy text"], button[aria-label="Копировать сообщение"], button[aria-label="Copy message"]';
   var FOREIGN_SEL =
     'textarea, nav, aside, header, [role="navigation"], [data-testid="sidebarColumn"], [data-chat-export-bar], [data-ce-host], [class*="chat-export-"]';
   var CHROME_RE =
     /^(История|History|Приватный|Private|Новый чат|New chat|Связать|Сфокусированный|Focused|Закладка|Bookmark|Смотреть новые|Show new|Быстрый|Fast|Think|Мысли|Thinking)$/i;
+  var MODE_CHIP_RE = /^(Быстрый|Fast|Think|Expert|Heavy|Мыслим)/i;
+  var MODE_CHIP_TEXT_RE = /^(Быстрый|Fast|Think|Expert|Heavy)$/i;
 
   function isGrokPath() {
     return /^\/i\/grok(?:\/|$)/i.test(location.pathname || '');
@@ -23,12 +26,28 @@
     return '';
   }
 
+  function findXdsDockPanel() {
+    var panels = document.querySelectorAll('[data-slot="xds-dock-panel"]');
+    var i;
+    var fallback = null;
+    for (i = 0; i < panels.length; i++) {
+      var p = panels[i];
+      var aria = (p.getAttribute('aria-label') || '').trim();
+      if (aria && !/^Grok$/i.test(aria)) continue;
+      if (findComposerEditable(p)) return p;
+      if (!fallback) fallback = p;
+    }
+    return fallback;
+  }
+
   function findDrawer() {
-    return (
+    var legacy =
       document.querySelector('[data-testid="GrokDrawer"]') ||
-      document.querySelector('[data-testid="grokDrawer"]') ||
-      null
-    );
+      document.querySelector('[data-testid="grokDrawer"]');
+    if (legacy && findComposerEditable(legacy)) return legacy;
+    var dock = findXdsDockPanel();
+    if (dock) return dock;
+    return legacy || null;
   }
 
   function findFullRoot() {
@@ -80,9 +99,9 @@
       var b = btns[i];
       var aria = (b.getAttribute('aria-label') || '').trim();
       var text = (b.textContent || '').replace(/\s+/g, ' ').trim();
-      if (/^(Быстрый|Fast|Think|Expert|Heavy|Мыслим)/i.test(aria) || /^(Быстрый|Fast|Think|Expert|Heavy)$/i.test(text)) {
-        return b;
-      }
+      if (MODE_CHIP_TEXT_RE.test(text) || MODE_CHIP_RE.test(aria)) return b;
+      // XDS: "Выберите модель Быстрый" / "Select model Fast"
+      if (/\b(Быстрый|Fast|Think|Expert|Heavy)\b/i.test(aria)) return b;
     }
     return null;
   }
@@ -348,6 +367,8 @@
     t = t.replace(/\n?\s*\d+\s*web pages?\s*$/i, '');
     t = t.replace(/\n?\s*Копировать текст\s*$/i, '');
     t = t.replace(/\n?\s*Copy text\s*$/i, '');
+    t = t.replace(/\n?\s*Копировать сообщение\s*$/i, '');
+    t = t.replace(/\n?\s*Copy message\s*$/i, '');
     return t.replace(/\s+$/g, '').trim();
   }
 
@@ -449,11 +470,13 @@
       root.querySelector('button[aria-label*="голосовой" i]');
     var attachBtn =
       root.querySelector('button[aria-label*="файл" i]') ||
+      root.querySelector('button[aria-label*="коннектор" i]') ||
       root.querySelector('button[aria-label*="Attach" i]') ||
-      root.querySelector('button[aria-label*="file" i]');
+      root.querySelector('button[aria-label*="file" i]') ||
+      root.querySelector('button[aria-label*="connector" i]');
 
-    // Horizontal actions row: [mode wrap] [voice]. Never nest inside mode wrap
-    // (that stacks MD under Fast and overlaps the mic).
+    // Horizontal actions row: [mode wrap] [voice] or XDS [attach][ms-auto: mode+send].
+    // Never nest inside mode wrap (stacks MD under Fast).
     var modeWrap = modeBtn && modeBtn.parentElement;
     var actionsRow = modeWrap && modeWrap.parentElement;
     if (
@@ -478,12 +501,16 @@
     var beforeChild = null;
     if (modeBtn && modeWrap && actionsRow && modeWrap !== actionsRow) {
       slot = actionsRow;
-      insertAfter = modeWrap;
-      beforeChild = voiceBtn;
+      // No voice (XDS dock): sit before the mode+send cluster, after attach.
+      beforeChild = modeWrap;
+      insertAfter = null;
     } else {
       var row = ta.parentElement;
       for (var i = 0; i < 8 && row; i++) {
-        if (row.querySelectorAll('button').length >= 1 && row.querySelector('textarea')) {
+        if (
+          row.querySelectorAll('button').length >= 1 &&
+          (row.querySelector('textarea') || row.querySelector('[contenteditable="true"]'))
+        ) {
           slot = row;
           break;
         }

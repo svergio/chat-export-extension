@@ -87,3 +87,46 @@ test('grok-x DOM export scopes to the conversation, not X nav or composer', () =
   assert.equal(spec.title(), '[ce-test] #15 file+focused — reply OK only');
   assert.equal(typeof spec.exportData, 'function');
 });
+
+function loadGrokXDockPlatform() {
+  const html = readFileSync(join(repoRoot, 'fixtures/dom/grok-x-dock.html'), 'utf8');
+  const win = new Window({ url: 'https://x.com/Mangalawyer/status/2130773157770351000' });
+  win.document.write(html);
+  // happy-dom: treat dock composer as laid out so visible() passes
+  const ta = win.document.getElementById('gx-dock-ta');
+  const panel = win.document.querySelector('[data-slot="xds-dock-panel"]');
+  const toolbar = win.document.getElementById('gx-dock-toolbar');
+  for (const el of [ta, panel, toolbar]) {
+    if (!el) continue;
+    Object.defineProperty(el, 'getBoundingClientRect', {
+      value: () => ({ width: 360, height: 40, top: 0, left: 0, bottom: 40, right: 360, x: 0, y: 0, toJSON() {} })
+    });
+  }
+  let spec = null;
+  win.ChatExport = {
+    definePlatform: (s) => {
+      spec = s;
+    },
+    platforms: {},
+    Ops: {},
+    BAR_ATTR: 'data-chat-export-bar',
+    modelFenceTag: (m, fb) => fb,
+    collectLinks: () => [],
+    dedupeSources: (x) => x,
+    htmlToMarkdown: (el) => el.textContent.replace(/\s+/g, ' ').trim()
+  };
+  win.eval(readFileSync(join(repoRoot, 'content/grok-x.js'), 'utf8'));
+  return { win, spec };
+}
+
+test('grok-x composer mounts against xds-dock-panel off /i/grok', () => {
+  const { win, spec } = loadGrokXDockPlatform();
+  assert.ok(spec);
+  assert.match(win.location.pathname, /\/status\//);
+  const found = spec.composer();
+  assert.ok(found && found.el, 'composer() must resolve dock toolbar');
+  assert.equal(found.el.id, 'gx-dock-toolbar');
+  assert.ok(found.beforeChild, 'bar should insert before mode+send cluster');
+  assert.match(found.beforeChild.className || '', /ms-auto/);
+  assert.equal(spec.model(), 'Выберите модель Быстрый');
+});

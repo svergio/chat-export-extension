@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html>
+  <head><title>Post / X</title></head>
+  <body>
+    <main role="main">
+      <div data-testid="primaryColumn">
+        <article>status body without grok composer</article>
+      </div>
+    </main>
+    <div data-slot="xds-dock" class="pointer-events-none fixed">
+      <div data-slot="xds-dock-window">
+        <div data-slot="xds-dock-panel" role="region" aria-label="Grok">
+          <div class="@container/chat relative flex min-h-0 w-full grow overflow-hidden">
+            <div class="relative min-h-0 min-w-0 flex-1 flex flex-col">
+              <div id="gx-dock-thread">
+                <a href="/user/status/1">quoted post</a>
+                <div id="gx-dock-user"><div>Explain this post</div></div>
+                <div id="gx-dock-assistant">
+                  <div><p>Dock reply OK</p></div>
+                  <button aria-label="Копировать сообщение"></button>
+                </div>
+              </div>
+              <div class="absolute bottom-0">
+                <fieldset>
+                  <div
+                    contenteditable="true"
+                    role="textbox"
+                    aria-label="Задайте любой вопрос"
+                    id="gx-dock-ta"
+                  ></div>
+                  <div class="flex w-full items-center gap-1 p-3" id="gx-dock-toolbar">
+                    <input type="file" class="sr-only" multiple />
+                    <button aria-label="Добавить файлы, навыки и коннекторы" type="button"></button>
+                    <div class="ms-auto flex items-center gap-1">
+                      <button aria-label="Выберите модель Быстрый" type="button">Быстрый</button>
+                      <button aria-label="Отправить" type="button" disabled></button>
+                    </div>
+                  </div>
+                </fieldset>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <button data-slot="xds-dock-launcher" aria-label="Развернуть Grok" type="button"></button>
+    </div>
+  </body>
+</html>
